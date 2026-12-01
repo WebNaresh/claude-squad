@@ -28,7 +28,7 @@ func isLeaderKey(k string) bool { return k == leaderKey || k == leaderSpace }
 // commandKeys are the Ctrl+] commands, in the order shown in the key bar.
 var commandKeys = []ui.Key{
 	{"C", "new Claude"}, {"T", "terminal"}, {"E", "new terminal"}, {"A", "add project"}, {"N", "issues"},
-	{"S", "source control"}, {"P", "push"}, {"Y", "copy"}, {"W", "close session"}, {"U", "off PR + skip"}, {"X", "close tab"}, {"R", "hidden projects"},
+	{"S", "source control"}, {"P", "push"}, {"Y", "copy"}, {"W", "close session"}, {"Z", "archive"}, {"U", "off PR + skip"}, {"X", "close tab"}, {"R", "hidden projects"},
 	{"G", "stop auto"},
 	{"!", "needs you"}, {"?", "help"}, {"Q", "quit"},
 }
@@ -74,6 +74,8 @@ func (m *home) handleLeader(msg tea.KeyMsg) tea.Cmd {
 		return m.newTerminal()
 	case "w", "W":
 		return m.closeSession()
+	case "z", "Z":
+		return m.archiveSession()
 	case "u", "U":
 		return m.unlinkIssue()
 	case "y", "Y":
@@ -141,7 +143,7 @@ func (m *home) copySelected() tea.Cmd {
 // in help (Ctrl+] ?) and appear in the bar once Ctrl+] is pressed.
 var everydayKeys = []ui.Key{
 	{"C", "new Claude"}, {"T", "terminal"}, {"E", "new terminal"}, {"N", "issues"}, {"S", "source control"},
-	{"←→", "project"}, {"?", "all keys"},
+	{"Z", "archive"}, {"←→", "project"}, {"?", "all keys"},
 }
 
 // keyBar is the one-line shortcut bar at the bottom of the screen.
