@@ -19,11 +19,18 @@ import (
 // current project, in the left column above the terminal, so one closed by
 // mistake (or forgotten) is one click away: ↺ resumes its conversation in a
 // new tile. Kept in recent-closed.json across restarts.
+//
+// Archived: sessions closed with "a" (Archive) in the close question. They
+// are listed apart under "Archived", never fall off the list, and stay until
+// reopened or removed with ✕.
 
 const (
-	recentShown = 3
-	recentKept  = 30
-	recentOpenW = 9 // " ↺ reopen"
+	recentShown   = 3
+	recentKept    = 30 // closed (not archived) entries kept, all projects
+	recentOpenW   = 9  // " ↺ reopen"
+	recentDropW   = 2  // " ✕" on archived rows
+	archivedHead  = "Archived"
+	archivedShown = 5 // more sit behind a "N more" row
 )
 
 type closedEntry struct {
@@ -33,6 +40,7 @@ type closedEntry struct {
 	SessionID string    `json:"session_id"`
 	Issue     int       `json:"issue"`
 	At        time.Time `json:"at"`
+	Archived  bool      `json:"archived,omitempty"`
 }
 
 var recentOpenStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#3fb950"))
@@ -152,23 +160,56 @@ func (m *home) noteClosed(e closedEntry) {
 	if e.SessionID == "" {
 		return
 	}
-	list := []closedEntry{e}
+	m.recent = keepRecent(append([]closedEntry{e}, m.recent...))
+	saveRecent(m.recent)
+	m.layoutLeft()
+}
+
+// keepRecent drops repeats of a session (the first, newest, wins) and keeps
+// every archived entry but only the newest recentKept closed ones.
+func keepRecent(in []closedEntry) []closedEntry {
+	var list []closedEntry
+	seen := map[string]bool{}
+	closed := 0
+	for _, x := range in {
+		if seen[x.SessionID] {
+			continue
+		}
+		seen[x.SessionID] = true
+		if !x.Archived {
+			if closed == recentKept {
+				continue
+			}
+			closed++
+		}
+		list = append(list, x)
+	}
+	return list
+}
+
+// dropArchived takes an archived session off the list for good (✕).
+func (m *home) dropArchived(e closedEntry) {
+	var list []closedEntry
 	for _, x := range m.recent {
 		if x.SessionID != e.SessionID {
 			list = append(list, x)
 		}
 	}
-	if len(list) > recentKept {
-		list = list[:recentKept]
-	}
 	m.recent = list
+	logEvent("archived session removed from the list: %s (%s)", e.Name, e.SessionID)
 	saveRecent(list)
 	m.layoutLeft()
 }
 
 // projectRecent is the active project's last closed sessions that aren't
 // open again.
-func (m *home) projectRecent() []closedEntry {
+func (m *home) projectRecent() []closedEntry { return m.projectClosed(false, recentShown) }
+
+// projectArchived is every archived session of the active project that
+// isn't open again, newest first.
+func (m *home) projectArchived() []closedEntry { return m.projectClosed(true, 0) }
+
+func (m *home) projectClosed(archived bool, limit int) []closedEntry {
 	project := m.projectTabs.Active()
 	open := map[string]bool{}
 	for _, e := range m.list.ExternalSessions() {
@@ -178,9 +219,9 @@ func (m *home) projectRecent() []closedEntry {
 	}
 	var out []closedEntry
 	for _, e := range m.recent {
-		if e.Project == project && !open[e.SessionID] {
+		if e.Project == project && e.Archived == archived && !open[e.SessionID] {
 			out = append(out, e)
-			if len(out) == recentShown {
+			if len(out) == limit {
 				break
 			}
 		}
@@ -188,27 +229,75 @@ func (m *home) projectRecent() []closedEntry {
 	return out
 }
 
-// recentHeight is the rows the list takes: a heading and one per session.
-func (m *home) recentHeight() int {
-	if n := len(m.projectRecent()); n > 0 {
-		return n + 1
-	}
-	return 0
+// recentRow is one clickable row of the two lists.
+type recentRow struct {
+	e      closedEntry
+	header bool
+	more   bool // "N more" / "show fewer": opens or closes the Archived list
 }
 
-// renderRecent draws the list, or "" when nothing was closed here.
+// recentRows is what the left column shows, top to bottom: "Recently
+// closed" and its rows, then "Archived" and its rows. A section with no
+// rows isn't shown.
+func (m *home) recentRows() []recentRow {
+	var rows []recentRow
+	if list := m.projectRecent(); len(list) > 0 {
+		rows = append(rows, recentRow{header: true, e: closedEntry{Title: "Recently closed"}})
+		for _, e := range list {
+			rows = append(rows, recentRow{e: e})
+		}
+	}
+	if list := m.projectArchived(); len(list) > 0 {
+		rows = append(rows, recentRow{header: true, e: closedEntry{Title: fmt.Sprintf("%s (%d)", archivedHead, len(list)), Archived: true}})
+		shown := list
+		if !m.archivedAll && len(list) > archivedShown {
+			shown = list[:archivedShown]
+		}
+		for _, e := range shown {
+			rows = append(rows, recentRow{e: e})
+		}
+		switch {
+		case len(shown) < len(list):
+			rows = append(rows, recentRow{more: true, e: closedEntry{Title: fmt.Sprintf("▸ %d more", len(list)-len(shown))}})
+		case len(list) > archivedShown:
+			rows = append(rows, recentRow{more: true, e: closedEntry{Title: "▴ show fewer"}})
+		}
+	}
+	return rows
+}
+
+// recentHeight is the rows the lists take.
+func (m *home) recentHeight() int { return len(m.recentRows()) }
+
+// renderRecent draws the lists, or "" when nothing was closed here.
 func (m *home) renderRecent() string {
-	list := m.projectRecent()
-	if len(list) == 0 {
+	rows := m.recentRows()
+	if len(rows) == 0 {
 		return ""
 	}
 	w := m.leftWidth
-	lines := []string{" " + serversHeadStyle.Render("Recently closed")}
-	for _, e := range list {
-		when := " · " + ago(e.At) // the title gives way, never the time
-		text := " " + ansi.Truncate(e.Title, max(4, w-recentOpenW-1-ansi.StringWidth(when)), "…") + when
-		pad := max(0, w-recentOpenW-ansi.StringWidth(text))
-		lines = append(lines, serversDimStyle.Render(text)+strings.Repeat(" ", pad)+recentOpenStyle.Render(" ↺ reopen"))
+	var lines []string
+	for _, r := range rows {
+		if r.header {
+			lines = append(lines, " "+serversHeadStyle.Render(r.e.Title))
+			continue
+		}
+		if r.more {
+			lines = append(lines, " "+recentOpenStyle.Render(r.e.Title))
+			continue
+		}
+		right := recentOpenW
+		if r.e.Archived {
+			right += recentDropW
+		}
+		when := " · " + ago(r.e.At) // the title gives way, never the time
+		text := " " + ansi.Truncate(r.e.Title, max(4, w-right-1-ansi.StringWidth(when)), "…") + when
+		pad := max(0, w-right-ansi.StringWidth(text))
+		line := serversDimStyle.Render(text) + strings.Repeat(" ", pad)
+		if r.e.Archived {
+			line += serversDimStyle.Render(" ✕")
+		}
+		lines = append(lines, line+recentOpenStyle.Render(" ↺ reopen"))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -222,15 +311,28 @@ func (m *home) handleRecentMouse(msg tea.MouseMsg) (tea.Cmd, bool) {
 		msg.X >= m.leftWidth {
 		return nil, false
 	}
-	row := msg.Y - m.recentTop() - 1
-	list := m.projectRecent()
-	if row < 0 || row >= len(list) {
+	row := msg.Y - m.recentTop()
+	rows := m.recentRows()
+	if row < 0 || row >= len(rows) {
 		return nil, false
 	}
-	if msg.X < m.leftWidth-recentOpenW {
-		return nil, true // only "↺ reopen" reopens; a stray click on the row doesn't
+	r := rows[row]
+	if r.header {
+		return nil, true
 	}
-	return m.reopenClosed(list[row]), true
+	if r.more {
+		m.archivedAll = !m.archivedAll
+		m.layoutLeft()
+		return nil, true
+	}
+	if msg.X >= m.leftWidth-recentOpenW {
+		return m.reopenClosed(r.e), true
+	}
+	if r.e.Archived && msg.X >= m.leftWidth-recentOpenW-recentDropW {
+		m.dropArchived(r.e)
+		return m.handleError(fmt.Errorf("removed %s from Archived · claude --resume still finds it", r.e.Title)), true
+	}
+	return nil, true // only "↺ reopen" and ✕ act; a stray click on the row doesn't
 }
 
 // reopenHold is how long a reopened session can't be reopened again: long
