@@ -2,11 +2,13 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -42,6 +44,14 @@ const (
 	holdMax = 5 * time.Minute
 	// claudeHold is how many spaces Claude wants before it listens.
 	claudeHold = 5
+	// holdInFlight caps beats still being sent. Each beat is its own tmux
+	// call; on a loaded Mac one took 170-470ms (2026-11-30, load 47), and
+	// waiting for it before timing the next left Claude 200ms without a
+	// space: it stopped listening mid-sentence ("No speech detected").
+	holdInFlight = 8
+	// holdLateBeat: a beat this much past due is logged; Claude stops
+	// listening 200ms after the last space it got.
+	holdLateBeat = 120 * time.Millisecond
 )
 
 // holdIO is what holdSpace needs from outside; tests replace it.
@@ -150,12 +160,53 @@ func holdSpace(k queuedKey, keys <-chan queuedKey, io holdIO) (rest *queuedKey, 
 	}
 	started := time.Now()
 	io.log("space held in %s: telling Claude", k.target)
-	io.send(k.target, strings.Repeat(" ", claudeHold))
-	letGo := func(why string) {
-		io.log("space let go in %s after %s%s", k.target, time.Since(started).Round(10*time.Millisecond), why)
-	}
 	beat := time.NewTicker(holdBeat)
 	defer beat.Stop()
+	// Beats go out without waiting for the one before (a slow tmux call
+	// must not hold up the next), and are all through before cs returns, so
+	// none lands after the key that ended the hold.
+	var sending sync.WaitGroup
+	defer sending.Wait()
+	slots := make(chan struct{}, holdInFlight)
+	var lastOut atomic.Int64 // when the last space reached tmux; 0: none yet
+	lateBeats, worst := 0, time.Duration(0)
+	var lateMu sync.Mutex
+	sendBeat := func() {
+		select {
+		case slots <- struct{}{}:
+		default:
+			return // already holdInFlight on the way
+		}
+		sending.Add(1)
+		go func() {
+			defer func() { <-slots; sending.Done() }()
+			io.send(k.target, " ")
+			now := time.Now().UnixNano()
+			if prev := lastOut.Swap(now); prev != 0 && time.Duration(now-prev) > holdLateBeat {
+				gap := time.Duration(now - prev)
+				lateMu.Lock()
+				lateBeats++
+				worst = max(worst, gap)
+				lateMu.Unlock()
+			}
+		}()
+	}
+	letGo := func(why string) {
+		sending.Wait()
+		lateMu.Lock()
+		if lateBeats > 0 {
+			why += fmt.Sprintf(" (%d beat(s) late, worst %s apart)", lateBeats, worst.Round(time.Millisecond))
+		}
+		lateMu.Unlock()
+		io.log("space let go in %s after %s%s", k.target, time.Since(started).Round(10*time.Millisecond), why)
+	}
+	// The 5 go out the same way, so the first beat doesn't wait on them.
+	sending.Add(1)
+	go func() {
+		defer sending.Done()
+		io.send(k.target, strings.Repeat(" ", claudeHold))
+		lastOut.CompareAndSwap(0, time.Now().UnixNano())
+	}()
 	for up := false; !up; {
 		select {
 		case n, ok := <-keys:
@@ -170,7 +221,7 @@ func holdSpace(k queuedKey, keys <-chan queuedKey, io holdIO) (rest *queuedKey, 
 		case <-poll.C:
 			up = !io.down() || time.Since(started) > io.maxHold()
 		case <-beat.C:
-			io.send(k.target, " ")
+			sendBeat()
 		}
 	}
 	letGo("")
