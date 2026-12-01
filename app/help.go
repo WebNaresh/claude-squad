@@ -56,6 +56,7 @@ func (h helpTypeGeneral) toContent() string {
 		keyDimHelp.Render("the selected session"),
 		k("I", "back to typing in it"),
 		k("W", "close it (asks first)"),
+		k("Z", "archive it: closes now, ↺ reopen under Archived (left)"),
 		k("Y", "copy its whole text"),
 		k("!", "jump to a session waiting for you (❓)"),
 		keyDimHelp.Render("this project"),
