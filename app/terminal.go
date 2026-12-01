@@ -32,12 +32,60 @@ func (m *home) closeSession() tea.Cmd {
 	if e == nil {
 		return m.handleError(fmt.Errorf("select a session tile to close it"))
 	}
+	question, closeIt, archivable, err := m.closeParts(e)
+	if err != nil {
+		return m.handleError(err)
+	}
+	if archivable {
+		question += "\n\nArchive keeps it under \"Archived\" (left) until you reopen it; Recently closed shows only the last 3. Next time: ⌃Space Z archives at once."
+	}
+	cmd := m.confirmAction(question, closeIt(false))
+	m.confirmationOverlay.ConfirmLabel = "Close"
+	if archivable {
+		m.confirmAlt("a", "Archive", closeIt(true))
+		m.confirmationOverlay.SetWidth(64)
+	}
+	return cmd
+}
+
+// archiveSession (⌃Space Z) closes the selected Claude tile without asking
+// and keeps it under "Archived" in the left column until it is reopened.
+// Nothing is lost (the conversation is resumed by ↺ reopen), so no question.
+func (m *home) archiveSession() tea.Cmd {
+	e := m.list.GetSelectedExternal()
+	if e == nil {
+		return m.handleError(fmt.Errorf("select a Claude tile to archive it"))
+	}
+	return m.archive(e)
+}
+
+// archive closes e into the Archived list. A Claude mid-reply would be cut
+// off there, so that one case asks first.
+func (m *home) archive(e *session.ExternalSession) tea.Cmd {
+	_, closeIt, archivable, err := m.closeParts(e)
+	if err != nil {
+		return m.handleError(err)
+	}
+	if !archivable {
+		return m.handleError(fmt.Errorf("only a Claude chat can be archived; ⌃Space W closes a terminal"))
+	}
+	if e.Status == "busy" {
+		cmd := m.confirmAction(fmt.Sprintf("%s is in the middle of a reply. Archiving stops it there; ↺ reopen resumes the chat later. Archive anyway?", e.Title()), closeIt(true))
+		m.confirmationOverlay.ConfirmLabel = "Archive"
+		return cmd
+	}
+	return closeIt(true)
+}
+
+// closeParts is what closing e takes: the question to ask, the close itself
+// (archived or not), and whether it can be archived (a Claude chat).
+func (m *home) closeParts(e *session.ExternalSession) (string, func(archived bool) tea.Cmd, bool, error) {
 	name := e.Title()
 	var stop func() error
 	var question string
 	switch {
 	case e.Kind == session.KindTerminal:
-		return m.handleError(fmt.Errorf("%s runs in its own terminal window; close it there", name))
+		return "", nil, false, fmt.Errorf("%s runs in its own terminal window; close it there", name)
 	case strings.HasPrefix(e.Name, session.TermPrefix):
 		question = "Close this terminal? Anything running in it stops."
 		stop = func() error { return exec.Command("tmux", "kill-session", "-t", "="+e.Name).Run() }
@@ -68,17 +116,25 @@ func (m *home) closeSession() tea.Cmd {
 	}
 	project := m.projectOf(e.Path)
 	finished := e.Status != "" || session.IssueNumberOf(e.Name) > 0
-	cmd := m.confirmAction(question, func() tea.Msg {
-		if err := stop(); err != nil {
-			return fmt.Errorf("could not close %s: %w", name, err)
+	closeIt := func(archived bool) tea.Cmd {
+		return func() tea.Msg {
+			if err := stop(); err != nil {
+				return fmt.Errorf("could not close %s: %w", name, err)
+			}
+			if archived {
+				logEvent("session closed: %s (archived)", e.Name)
+			} else {
+				logEvent("session closed: %s", e.Name)
+			}
+			// Drop the tile now; reloading the session list first (claude agents)
+			// kept the dead tile on screen for a second or more.
+			return externalClosedMsg{name: e.Name, sessionID: e.SessionID, pid: e.Pid, project: project, finished: finished, title: name, archived: archived}
 		}
-		logEvent("session closed: %s", e.Name)
-		// Drop the tile now; reloading the session list first (claude agents)
-		// kept the dead tile on screen for a second or more.
-		return externalClosedMsg{name: e.Name, sessionID: e.SessionID, pid: e.Pid, project: project, finished: finished, title: name}
-	})
-	m.confirmationOverlay.ConfirmLabel = "Close"
-	return cmd
+	}
+	// Archive: closed the same way, but kept in its own list that never
+	// fills up, to come back to later (recentclosed.go).
+	archivable := !strings.HasPrefix(e.Name, session.TermPrefix) && e.SessionID != ""
+	return question, closeIt, archivable, nil
 }
 
 // externalClosedMsg names a tile that was just closed, with its Claude
@@ -94,6 +150,13 @@ type externalClosedMsg struct {
 	project  string
 	finished bool
 	title    string // shown in "Recently closed" (recentclosed.go)
+	archived bool   // closed with "a": goes to the Archived list
+}
+
+// countsDone: the close adds to "finished today". An archived chat is put
+// aside to come back to, not finished, so it doesn't.
+func (c externalClosedMsg) countsDone() bool {
+	return c.finished && !c.archived && c.project != ""
 }
 
 // justClosedFor is how long a closed session is kept out of the list, so a
