@@ -23,6 +23,11 @@ type ConfirmationOverlay struct {
 	CancelKey string
 	// ConfirmLabel names the confirm button (defaults to "Yes")
 	ConfirmLabel string
+	// AltKey, AltLabel and OnAlt add an optional third answer (e.g. "a"
+	// Archive beside Close). Unset: the dialog has two buttons.
+	AltKey   string
+	AltLabel string
+	OnAlt    func()
 	// Custom styling options
 	borderColor lipgloss.Color
 }
@@ -50,6 +55,13 @@ func (c *ConfirmationOverlay) HandleKeyPress(msg tea.KeyMsg) bool {
 			c.OnConfirm()
 		}
 		return true
+	case c.AltKey:
+		if c.AltKey == "" || c.OnAlt == nil {
+			return false
+		}
+		c.Dismissed = true
+		c.OnAlt()
+		return true
 	case c.CancelKey, "esc":
 		c.Dismissed = true
 		if c.OnCancel != nil {
@@ -75,9 +87,16 @@ func (c *ConfirmationOverlay) Render(opts ...WhitespaceOption) string {
 		Render(" " + c.ConfirmLabel + " ⏎ ")
 	cancel := lipgloss.NewStyle().Background(lipgloss.Color("#44445a")).Foreground(lipgloss.Color("#e6e6e6")).
 		Render(" Cancel esc ")
-	buttons := cancel + base.Render("  ") + confirm
+	buttons := cancel + base.Render("  ")
+	hintText := c.ConfirmKey + " / Enter confirms · " + c.CancelKey + " / esc cancels"
+	if c.AltKey != "" && c.OnAlt != nil {
+		buttons += lipgloss.NewStyle().Background(lipgloss.Color("#3b5bdb")).Foreground(lipgloss.Color("#ffffff")).Bold(true).
+			Render(" "+c.AltLabel+" "+c.AltKey+" ") + base.Render("  ")
+		hintText = c.ConfirmKey + " / Enter: " + c.ConfirmLabel + " · " + c.AltKey + ": " + c.AltLabel + " · " + c.CancelKey + " / esc cancels"
+	}
+	buttons += confirm
 	buttons = base.Width(inner).Align(lipgloss.Right).Render(buttons)
-	hint := key.Width(inner).Render(c.ConfirmKey + " / Enter confirms · " + c.CancelKey + " / esc cancels")
+	hint := key.Width(inner).Render(hintText)
 	gap := base.Width(inner).Render("")
 
 	content := lipgloss.JoinVertical(lipgloss.Left, message, gap, buttons, gap, hint)
