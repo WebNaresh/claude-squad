@@ -85,3 +85,107 @@ func names(l []*session.ExternalSession) []string {
 	}
 	return out
 }
+
+// Archived sessions sit in their own list, never fall off however many
+// sessions close after them, and ✕ takes one off the list.
+func TestArchivedKeptApart(t *testing.T) {
+	m, project := autoHome(t, 0, 0, 0)
+	m.leftWidth, m.contentHeight, m.sourceControl = 60, 40, ui.NewSourceControl()
+	m.noteClosed(closedEntry{Project: project, Name: "cc_p", Title: "whatsapp-image", SessionID: "sid-arch", At: time.Now(), Archived: true})
+	for i := 0; i < recentKept+5; i++ {
+		m.noteClosed(closedEntry{Project: project, Name: "cc_p_i", Title: "closed", SessionID: "sid-" + strings.Repeat("x", i+1), At: time.Now()})
+	}
+	got := ansi.Strip(m.renderRecent())
+	if !strings.Contains(got, "Archived (1)") || !strings.Contains(got, "whatsapp-image") {
+		t.Fatalf("archived session missing after %d closes: %q", recentKept+5, got)
+	}
+	if strings.Index(got, "Recently closed") > strings.Index(got, "Archived") {
+		t.Errorf("Archived should come after Recently closed: %q", got)
+	}
+	if n := len(m.recent); n != recentKept+1 {
+		t.Errorf("kept %d entries, want %d closed + 1 archived", n, recentKept)
+	}
+	// Recently closed shows 3 + heading, Archived heading + 1 row.
+	if h := m.recentHeight(); h != 6 {
+		t.Errorf("height %d, want 6", h)
+	}
+	row := m.recentTop() + 5
+	if cmd, ok := m.handleRecentMouse(tea.MouseMsg{X: m.leftWidth - recentOpenW - 1, Y: row, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft}); !ok || cmd == nil {
+		t.Fatal("click on ✕ did nothing")
+	}
+	if got := ansi.Strip(m.renderRecent()); strings.Contains(got, "Archived") {
+		t.Errorf("✕ left it on the list: %q", got)
+	}
+
+	// Reopened, then closed normally: it moves back to Recently closed.
+	m.noteClosed(closedEntry{Project: project, Name: "cc_p", Title: "again", SessionID: "sid-again", At: time.Now(), Archived: true})
+	m.noteClosed(closedEntry{Project: project, Name: "cc_p", Title: "again", SessionID: "sid-again", At: time.Now()})
+	if len(m.projectArchived()) != 0 {
+		t.Error("closing a reopened archived session normally kept it archived")
+	}
+}
+
+// Many archived sessions: the newest 5 show, the rest behind "N more",
+// which opens and closes the list.
+func TestArchivedMore(t *testing.T) {
+	m, project := autoHome(t, 0, 0, 0)
+	m.leftWidth, m.contentHeight, m.sourceControl = 60, 40, ui.NewSourceControl()
+	for i := 0; i < 8; i++ {
+		m.noteClosed(closedEntry{Project: project, Name: "cc_p", Title: "a", SessionID: "sid-" + strings.Repeat("a", i+1), At: time.Now(), Archived: true})
+	}
+	if h := m.recentHeight(); h != 1+archivedShown+1 {
+		t.Fatalf("height %d", h)
+	}
+	if got := ansi.Strip(m.renderRecent()); !strings.Contains(got, "3 more") {
+		t.Fatalf("%q", got)
+	}
+	more := m.recentTop() + 1 + archivedShown
+	m.handleRecentMouse(tea.MouseMsg{X: 3, Y: more, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	if h := m.recentHeight(); h != 1+8+1 || !strings.Contains(ansi.Strip(m.renderRecent()), "show fewer") {
+		t.Errorf("opened: height %d", h)
+	}
+}
+
+// ⌃Space Z: a Claude chat can be archived at once; a terminal can't.
+func TestArchiveOnlyClaudeChats(t *testing.T) {
+	m, project := autoHome(t, 0, 0, 0)
+	chat := &session.ExternalSession{Kind: session.KindTmux, Name: "cc_p", Path: project, SessionID: "sid-1"}
+	term := &session.ExternalSession{Kind: session.KindTmux, Name: session.TermPrefix + "p", Path: project}
+	if _, closeIt, ok, err := m.closeParts(chat); err != nil || !ok || closeIt == nil {
+		t.Errorf("chat: archivable=%v err=%v", ok, err)
+	}
+	if _, _, ok, _ := m.closeParts(term); ok {
+		t.Error("a terminal was offered Archive")
+	}
+	keys := ""
+	for _, k := range everydayKeys {
+		keys += k[0] + " "
+	}
+	if !strings.Contains(keys, "Z ") {
+		t.Errorf("Z archive missing from the key bar: %s", keys)
+	}
+}
+
+// ⌃Space Z archives an idle chat at once, but asks before cutting off one
+// that is mid-reply.
+func TestArchiveAsksWhenBusy(t *testing.T) {
+	m, project := autoHome(t, 0, 0, 0)
+	idle := &session.ExternalSession{Kind: session.KindTmux, Name: "cc_p", Path: project, SessionID: "sid-1", Status: "idle"}
+	if m.archive(idle); m.state == stateConfirm {
+		t.Error("asked before archiving an idle chat")
+	}
+	busy := &session.ExternalSession{Kind: session.KindTmux, Name: "cc_q", Path: project, SessionID: "sid-2", Status: "busy"}
+	if m.archive(busy); m.state != stateConfirm || m.confirmationOverlay.ConfirmLabel != "Archive" {
+		t.Errorf("busy chat archived without asking: state %v", m.state)
+	}
+}
+
+// An archived chat is put aside, not finished: "finished today" doesn't count it.
+func TestArchivedNotCountedDone(t *testing.T) {
+	closed := externalClosedMsg{name: "cc_b", project: "p", finished: true}
+	archived := closed
+	archived.archived = true
+	if !closed.countsDone() || archived.countsDone() {
+		t.Errorf("closed counts %v, archived counts %v", closed.countsDone(), archived.countsDone())
+	}
+}
