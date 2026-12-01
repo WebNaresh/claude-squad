@@ -229,6 +229,7 @@ type home struct {
 	sel            tileSelection        // mouse text selection in a tile (selection.go)
 	justClosed     map[string]time.Time // tiles closed a moment ago (closeSession)
 	reopened       map[string]time.Time // session IDs reopened a moment ago (reopenClosed)
+	archivedAll    bool                 // Archived list opened past its first archivedShown rows
 	needsSeen      map[string]bool
 	questionJumped map[string]bool
 	lastKey        time.Time
@@ -933,12 +934,12 @@ func (m *home) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Handle errors from confirmation actions
 		return m, m.handleError(msg)
 	case externalClosedMsg:
-		if msg.finished && msg.project != "" && m.progress != nil {
+		if msg.countsDone() && m.progress != nil {
 			m.progress.addDone(msg.project)
 		}
 		if msg.project != "" {
 			entry := closedEntry{Project: msg.project, Name: msg.name, Title: msg.title,
-				SessionID: msg.sessionID, Issue: session.IssueNumberOf(msg.name), At: time.Now()}
+				SessionID: msg.sessionID, Issue: session.IssueNumberOf(msg.name), At: time.Now(), Archived: msg.archived}
 			m.noteClosed(entry)
 			m.noteGhost(msg.name, msg.title) // before the grid drops it
 		}
@@ -947,6 +948,10 @@ func (m *home) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Rebuild the grid now, even if a capture is running (its stale
 		// result is dropped in applyGridCapture).
 		m.gridCapturing = false
+		if msg.archived {
+			said := m.handleError(fmt.Errorf("archived %s · ↺ reopen it under Archived (left) any time", msg.title))
+			return m, tea.Batch(m.autoFocus(), m.refreshGrid(), said)
+		}
 		return m, tea.Batch(m.autoFocus(), m.refreshGrid())
 	case instanceChangedMsg:
 		// Handle instance changed after confirmation action
@@ -2134,6 +2139,15 @@ func (m *home) confirmAction(message string, action tea.Cmd) tea.Cmd {
 	}
 
 	return nil
+}
+
+// confirmAlt gives the open confirmation a third answer: key runs alt.
+func (m *home) confirmAlt(key, label string, alt tea.Cmd) {
+	m.confirmationOverlay.AltKey, m.confirmationOverlay.AltLabel = key, label
+	m.confirmationOverlay.OnAlt = func() {
+		m.state = stateDefault
+		m.confirmResult = alt()
+	}
 }
 
 func (m *home) View() string {
