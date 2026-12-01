@@ -1,6 +1,8 @@
 package app
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -105,15 +107,16 @@ func TestHoldSpaceOtherKeyEndsIt(t *testing.T) {
 // still down, so it is a hold straight away.
 func TestHoldSpaceOldPress(t *testing.T) {
 	for _, down := range []bool{false, true} {
+		var mu sync.Mutex
 		var sent []string
 		until := time.Now().Add(200 * time.Millisecond)
 		holdSpace(queuedKey{target: "cc_x", msg: tea.KeyMsg{Type: tea.KeySpace}, at: time.Now().Add(-time.Second)}, make(chan queuedKey), holdIO{
 			enabled: func(string) bool { return true },
 			down:    func() bool { return down && time.Now().Before(until) },
-			send:    func(_, s string) { sent = append(sent, s) },
+			send:    func(_, s string) { mu.Lock(); sent = append(sent, s); mu.Unlock() },
 			log:     func(string, ...any) {},
 		})
-		if isHold := len(sent) > 1 && len(sent[1]) == claudeHold; isHold != down {
+		if isHold := slices.Contains(sent, strings.Repeat(" ", claudeHold)); isHold != down {
 			t.Fatalf("down=%v: sent %q", down, sent)
 		}
 	}
@@ -131,16 +134,58 @@ func TestHoldSpaceOffWhenVoiceOff(t *testing.T) {
 
 // A key-up that macOS never reports doesn't type spaces for ever.
 func TestHoldSpaceStuckKey(t *testing.T) {
+	var mu sync.Mutex
 	var sent []string
 	start := time.Now()
 	holdSpace(queuedKey{target: "cc_x", msg: tea.KeyMsg{Type: tea.KeySpace}, at: start}, make(chan queuedKey), holdIO{
 		enabled: func(string) bool { return true },
 		down:    func() bool { return true },
 		max:     300 * time.Millisecond,
-		send:    func(_, s string) { sent = append(sent, s) },
+		send:    func(_, s string) { mu.Lock(); sent = append(sent, s); mu.Unlock() },
 		log:     func(string, ...any) {},
 	})
 	if took := time.Since(start); took > 2*time.Second || len(sent) > 12 {
 		t.Fatalf("took %s, sent %d", took, len(sent))
+	}
+}
+
+// Each tmux call takes 300ms, as on 2026-11-30 (load 47): beats still reach
+// Claude under its 200ms cut-off, none lands after the hold returns, and the
+// let-go line says none was late.
+func TestHoldSpaceSlowSend(t *testing.T) {
+	start := time.Now()
+	var mu sync.Mutex
+	var at []time.Duration
+	var logs []string
+	holdSpace(queuedKey{target: "cc_x", msg: tea.KeyMsg{Type: tea.KeySpace}, at: start}, make(chan queuedKey), holdIO{
+		enabled: func(string) bool { return true },
+		down:    func() bool { return time.Since(start) < 1500*time.Millisecond },
+		send: func(_, s string) {
+			if time.Since(start) > 250*time.Millisecond {
+				time.Sleep(300 * time.Millisecond) // every send once the hold starts
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			at = append(at, time.Since(start))
+		},
+		log: func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) },
+	})
+	returned := time.Since(start)
+	mu.Lock()
+	defer mu.Unlock()
+	var gaps []time.Duration
+	for i := 3; i < len(at); i++ {
+		if g := at[i] - at[i-1]; g > 120*time.Millisecond {
+			gaps = append(gaps, g)
+		}
+	}
+	if len(gaps) > 0 {
+		t.Errorf("gaps over 120ms: %v", gaps)
+	}
+	if last := at[len(at)-1]; last > returned {
+		t.Errorf("beat at %s after return at %s", last, returned)
+	}
+	if l := logs[len(logs)-1]; strings.Contains(l, "late") {
+		t.Errorf("log %q", l)
 	}
 }
