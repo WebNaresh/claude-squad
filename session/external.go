@@ -131,6 +131,14 @@ var (
 	attached = map[string]bool{} // background ids cs opened a wrapper for
 )
 
+// IsClosed reports a background session closed by MarkClosed (⌃Space W, or
+// /exit in its tile).
+func IsClosed(id string) bool {
+	closedMu.Lock()
+	defer closedMu.Unlock()
+	return closedBG[id]
+}
+
 // MarkClosed hides a background session and forgets it from the cached
 // agents list.
 func MarkClosed(id string) {
