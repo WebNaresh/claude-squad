@@ -1,6 +1,8 @@
 package overlay
 
 import (
+	"strings"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
@@ -23,7 +25,7 @@ type ConfirmationOverlay struct {
 	CancelKey string
 	// ConfirmLabel names the confirm button (defaults to "Yes")
 	ConfirmLabel string
-	// AltKey, AltLabel and OnAlt add an optional third answer (e.g. "a"
+	// AltKey, AltLabel and OnAlt add an optional third answer (e.g. "z"
 	// Archive beside Close). Unset: the dialog has two buttons.
 	AltKey   string
 	AltLabel string
@@ -48,7 +50,11 @@ func NewConfirmationOverlay(message string) *ConfirmationOverlay {
 // HandleKeyPress processes a key press and updates the state
 // Returns true if the overlay should be closed
 func (c *ConfirmationOverlay) HandleKeyPress(msg tea.KeyMsg) bool {
-	switch msg.String() {
+	key := msg.String()
+	if c.AltKey != "" && strings.EqualFold(key, c.AltKey) {
+		key = c.AltKey // Shift or Caps Lock still picks the third answer
+	}
+	switch key {
 	case c.ConfirmKey, "enter": // Enter presses the focused (confirm) button
 		c.Dismissed = true
 		if c.OnConfirm != nil {
