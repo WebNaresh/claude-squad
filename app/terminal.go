@@ -42,7 +42,7 @@ func (m *home) closeSession() tea.Cmd {
 	cmd := m.confirmAction(question, closeIt(false))
 	m.confirmationOverlay.ConfirmLabel = "Close"
 	if archivable {
-		m.confirmAlt("a", "Archive", closeIt(true))
+		m.confirmAlt("z", "Archive", closeIt(true)) // z, like ⌃Space Z
 		m.confirmationOverlay.SetWidth(64)
 	}
 	return cmd
