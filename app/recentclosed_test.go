@@ -237,3 +237,43 @@ func TestCloseDialogZArchives(t *testing.T) {
 		}
 	}
 }
+
+// /exit inside a Claude tile ends its tmux session without ⌃Space W; it
+// still goes under Recently closed. A terminal, a session cs closed itself,
+// or one still running (missed by one listing) does not.
+func TestExitedTileGoesToRecentlyClosed(t *testing.T) {
+	m, project := autoHome(t, 0, 0, 0)
+	m.leftWidth, m.contentHeight, m.sourceControl = 60, 40, ui.NewSourceControl()
+	alive := map[string]bool{"cc_still": true}
+	old := tmuxHasSession
+	tmuxHasSession = func(name string) bool { return alive[name] }
+	defer func() { tmuxHasSession = old }()
+	chat := func(name, sid string) *session.ExternalSession {
+		return &session.ExternalSession{Kind: session.KindTmux, Name: name, Path: project, SessionID: sid, Status: "idle"}
+	}
+	before := []*session.ExternalSession{
+		chat("cc_exited", "sid-exit"), chat("cc_still", "sid-still"), chat("cc_byw", "sid-w"),
+		{Kind: session.KindTmux, Name: session.TermPrefix + "p", Path: project},
+	}
+	bg := func(id string) *session.ExternalSession {
+		return &session.ExternalSession{Kind: session.KindBackground, Name: id, Path: project, SessionID: "sid-" + id}
+	}
+	before = append(before, bg("bgexit"), bg("bgdropped"))
+	session.MarkClosed("bgexit") // what /exit in a background tile does
+	m.justClosed = map[string]time.Time{"cc_byw": time.Now()}
+	m.logSessionChanges(before)
+	m.logSessionChanges(nil)
+	got := map[string]bool{}
+	for _, e := range m.recent {
+		got[e.SessionID] = true
+		if e.Project != project || e.Archived {
+			t.Errorf("entry %+v", e)
+		}
+	}
+	if len(got) != 2 || !got["sid-exit"] || !got["sid-bgexit"] {
+		t.Fatalf("recent = %+v", m.recent)
+	}
+	if rows := m.projectRecent(); len(rows) != 2 {
+		t.Errorf("Recently closed shows %d rows", len(rows))
+	}
+}
