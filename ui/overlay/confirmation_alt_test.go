@@ -25,4 +25,9 @@ func TestConfirmationAltAnswer(t *testing.T) {
 	if !c.HandleKeyPress(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")}) || !alt {
 		t.Error("a did not archive")
 	}
+	alt = false
+	c.AltKey = "z"
+	if !c.HandleKeyPress(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Z")}) || !alt {
+		t.Error("Shift+Z did not archive")
+	}
 }
