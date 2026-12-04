@@ -276,7 +276,10 @@ type home struct {
 	dockCapturing  bool
 	// lastSessions/lastAgents are what the last refresh saw (for the activity log)
 	lastSessions map[string]string
-	lastAgents   map[string]string
+	// lastSessionObjs: the sessions behind lastSessions, so one that ends
+	// on its own (/exit) can still be put under Recently closed.
+	lastSessionObjs map[string]*session.ExternalSession
+	lastAgents      map[string]string
 	// skipRender reuses lastView for the next View() call (set when a key was
 	// only forwarded to a session); lastView is the last rendered screen
 	skipRender bool
@@ -1666,8 +1669,10 @@ func (m *home) setExternalSessions(sessions []*session.ExternalSession) {
 // refresh.
 func (m *home) logSessionChanges(sessions []*session.ExternalSession) {
 	now := map[string]string{}
+	objs := map[string]*session.ExternalSession{}
 	for _, e := range sessions {
 		now[e.Name] = e.Title() + " (" + e.Describe() + ")"
+		objs[e.Name] = e
 	}
 	for name, d := range now {
 		prev, ok := m.lastSessions[name]
@@ -1694,6 +1699,11 @@ func (m *home) logSessionChanges(sessions []*session.ExternalSession) {
 	for name, d := range m.lastSessions {
 		if _, ok := now[name]; !ok {
 			logEvent("session gone: %s %s", name, d)
+			if e := m.lastSessionObjs[name]; e != nil && m.endedOnItsOwn(e, sessions) {
+				logEvent("session ended on its own (/exit): %s, kept under Recently closed", name)
+				m.noteClosed(closedEntry{Project: m.projectOf(e.Path), Name: name, Title: e.Title(),
+					SessionID: e.SessionID, Issue: session.IssueNumberOf(name), At: time.Now()})
+			}
 			// Reopened later under the same name (Recently closed → reopen),
 			// it starts at 200x50; remembered as fitted, it was never sized to
 			// its tile and its lines ran off the right edge.
@@ -1701,6 +1711,35 @@ func (m *home) logSessionChanges(sessions []*session.ExternalSession) {
 		}
 	}
 	m.lastSessions = now
+	m.lastSessionObjs = objs
+}
+
+// endedOnItsOwn reports a Claude tile that went away without ⌃Space W: the
+// user typed /exit (or Claude quit). A background session counts only once
+// /exit in its tile closed it (a stopped one may just drop off the list). Closed by cs → already listed; a
+// terminal → not a chat; its tmux session still there or the same chat
+// listed under another name → it didn't end, the list just missed it.
+var tmuxHasSession = func(name string) bool {
+	return exec.Command("tmux", "has-session", "-t", "="+name).Run() == nil
+}
+
+func (m *home) endedOnItsOwn(e *session.ExternalSession, now []*session.ExternalSession) bool {
+	if e.Kind == session.KindTerminal || e.SessionID == "" || strings.HasPrefix(e.Name, session.TermPrefix) ||
+		m.projectOf(e.Path) == "" {
+		return false
+	}
+	if at, ok := m.justClosed[e.Name]; ok && time.Since(at) < justClosedFor {
+		return false
+	}
+	for _, x := range now {
+		if x.SessionID == e.SessionID {
+			return false
+		}
+	}
+	if e.Kind == session.KindBackground {
+		return session.IsClosed(e.Name) // its tile's /exit closes it (EnsureLive)
+	}
+	return !tmuxHasSession(e.Name)
 }
 
 // refreshTabs rebuilds the tab row: the tabs the user opened (saved), then a
