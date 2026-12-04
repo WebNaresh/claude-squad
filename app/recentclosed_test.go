@@ -1,6 +1,8 @@
 package app
 
 import (
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -187,5 +189,51 @@ func TestArchivedNotCountedDone(t *testing.T) {
 	archived.archived = true
 	if !closed.countsDone() || archived.countsDone() {
 		t.Errorf("closed counts %v, archived counts %v", closed.countsDone(), archived.countsDone())
+	}
+}
+
+// ⌃Space W on a Claude chat, then z, archives it through the real key path
+// (the "a" this dialog first had never reached cs, so the key is z, the same
+// as ⌃Space Z). Runs on its own tmux server, never the user's.
+func TestCloseDialogZArchives(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("no tmux")
+	}
+	t.Setenv("TMUX", "")
+	sock, err := os.MkdirTemp("/tmp", "cs-z") // short: tmux sockets have a path limit
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(sock)
+	t.Setenv("TMUX_TMPDIR", sock)
+	m, project := autoHome(t, 0, 0, 0)
+	defer exec.Command("tmux", "kill-server").Run()
+	for _, key := range []string{"z", "Z"} {
+		name := "cc_ztest_" + strings.ToLower(key)
+		if out, err := exec.Command("tmux", "new-session", "-d", "-s", name).CombinedOutput(); err != nil {
+			t.Fatalf("tmux: %v %s", err, out)
+		}
+		m.list.SetExternal([]*session.ExternalSession{{Kind: session.KindTmux, Name: name, Path: project, SessionID: "sid-" + key, Status: "idle"}})
+		m.list.SetProject(project)
+		m.state = stateDefault
+		m.handleKeyPress(tea.KeyMsg{Type: tea.KeyCtrlAt})
+		m.handleKeyPress(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("w")})
+		if m.state != stateConfirm {
+			t.Fatalf("⌃Space W did not ask (state %v)", m.state)
+		}
+		if r := ansi.Strip(m.confirmationOverlay.Render()); !strings.Contains(r, "Archive z") {
+			t.Errorf("dialog has no Archive z button: %q", r)
+		}
+		_, cmd := m.handleKeyPress(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)})
+		if m.state != stateDefault || cmd == nil {
+			t.Fatalf("%s left the dialog open (state %v)", key, m.state)
+		}
+		msg, ok := cmd().(externalClosedMsg)
+		if !ok || !msg.archived || msg.name != name {
+			t.Fatalf("%s gave %#v", key, msg)
+		}
+		if exec.Command("tmux", "has-session", "-t", "="+name).Run() == nil {
+			t.Errorf("%s: tmux session still running", key)
+		}
 	}
 }
