@@ -15,8 +15,8 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// Recently closed: the last Claude sessions closed with ⌃Space W in the
-// current project, in the left column above the terminal, so one closed by
+// Recently closed: the last Claude sessions closed with ⌃Space W, or ended
+// with /exit inside the tile (endedOnItsOwn), in the current project, in the left column above the terminal, so one closed by
 // mistake (or forgotten) is one click away: ↺ resumes its conversation in a
 // new tile. Kept in recent-closed.json across restarts.
 //
