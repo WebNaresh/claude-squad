@@ -67,7 +67,7 @@ func saveLiveTiles(l liveTiles) {
 }
 
 // tmuxServerID names the running tmux server; "" when none answers.
-func tmuxServerID() string {
+var tmuxServerID = func() string {
 	out, err := exec.Command("tmux", "display-message", "-p", "#{pid} #{start_time}").Output()
 	if err != nil {
 		return ""
