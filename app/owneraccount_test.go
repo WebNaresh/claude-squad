@@ -3,6 +3,7 @@ package app
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // Claude's two account questions after a switch, as a tile shows them
@@ -102,5 +103,35 @@ func TestOwnerNoticeLast(t *testing.T) {
 	}
 	if ownerNoticeLast(n + "\n⏺ Done.") {
 		t.Error("Claude answered after the notice: want false")
+	}
+}
+
+func TestDialogSettled(t *testing.T) {
+	dialogSeen = map[string]seenDialog{}
+	t0 := time.Unix(1000, 0)
+	copyKeys := []string{"Down", "Down", "Enter"}
+	copyChoice := "Copy to a@b.in and continue"
+	if dialogSettled("t", copyKeys, copyChoice, t0) {
+		t.Fatal("answered the moment it opened")
+	}
+	if dialogSettled("t", copyKeys, copyChoice, t0.Add(2*time.Second)) {
+		t.Fatal("answered before it sat still")
+	}
+	// The user pressed Down: fewer keys left, the wait starts again.
+	moved := []string{"Down", "Enter"}
+	if dialogSettled("t", moved, copyChoice, t0.Add(5*time.Second)) {
+		t.Fatal("answered while the user was moving")
+	}
+	if !dialogSettled("t", moved, copyChoice, t0.Add(9*time.Second)) {
+		t.Fatal("never answered a question left alone")
+	}
+	limit := "Wait here, then continue automatically"
+	dialogSeen = map[string]seenDialog{}
+	dialogSettled("l", []string{"Enter"}, limit, t0)
+	if dialogSettled("l", []string{"Enter"}, limit, t0.Add(10*time.Second)) {
+		t.Fatal("usage-limit menu answered before 45s")
+	}
+	if !dialogSettled("l", []string{"Enter"}, limit, t0.Add(46*time.Second)) {
+		t.Fatal("usage-limit menu never answered")
 	}
 }
