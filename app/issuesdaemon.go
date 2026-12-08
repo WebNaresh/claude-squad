@@ -77,6 +77,7 @@ func RunIssuesDaemon() error {
 	colored := loadColors()          // the /color cs gave each issue session ("" = the user's own)
 	comments := loadCommentState()   // GitHub comments already typed into issue tiles (issuecomments.go)
 	nextLimitCheck := time.Time{}
+	nextOwnerCheck := time.Time{}
 	nextScan := time.Time{}
 
 	for {
@@ -85,6 +86,13 @@ func RunIssuesDaemon() error {
 			logEvent("daemon: stopped")
 			return nil
 		case <-time.After(time.Second):
+		}
+
+		// Claude's "This session belongs to another account" question after
+		// an account switch: answered within a couple of seconds (owneraccount.go).
+		if time.Since(nextOwnerCheck) >= 0 {
+			nextOwnerCheck = time.Now().Add(2 * time.Second)
+			answerOwnerDialogs(time.Now())
 		}
 
 		// Usage-limit resumes on their own clock: the issue scan below waits
