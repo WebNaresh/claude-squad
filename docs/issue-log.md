@@ -594,3 +594,24 @@ Entry format: what the user saw → cause → fix → guard (test or log line) �
   - The runner starts no issues while `live-tiles.json` names an older tmux server than the one running now (or none runs). That means cs hasn't reopened the restart's tiles yet. Log: `not starting issues yet: N tile(s) open before the restart aren't reopened yet`.
   - After a fresh `gh issue list` it counts sessions again on the next tick instead of using the count from before the fetch.
 - **Guard:** `TestIssuesWaitForTilesToReopen`.
+
+## Archived under the old name after /rename (2026-12-08)
+
+- **Seen:** a chat was renamed with `/rename` to `dpdp-dpa-compliance-review`. Archiving it in cs showed the old name `last-time-we-have-meeting`.
+- **Cause:** not cs. cs saves the tile's name at the moment it is archived. The shared naming hook `~/.claude/hooks/auto-session-name.sh` sends its own name (`🟢 <slug>-#<issues>`) on every prompt, so the next message after a `/rename` put the old name back.
+- **Fix (in the hook, `~/claude-config`):**
+  - When the transcript's last `custom-title` isn't what the hook last sent (with or without its 🟢/🔴 dot), the user renamed the chat. That name becomes `.base`.
+  - Issue numbers seen before the rename go to `.renamed-skip`, so they aren't appended again. Issues seen from then on are still added.
+
+## Account switch: every tile asked "This session belongs to another account" (2026-12-08)
+
+- **Seen:** after switching from pradip@ to support@, each chat started as pradip@ stopped at Claude Code's question "This session belongs to another account" the next time a message went in (including cs's own `continue` and `/remote-control`). The user picked "Copy to support@… and continue", then "Continue" on "Copy this session to support@…?", in every tile.
+- **Fix (`app/owneraccount.go`, run by the issue runner every 2s):** in every `cc_` tile whose last thing on screen is one of those two questions, cs moves to "Copy to <account> and continue", or to "Continue" on the copy question, and presses Enter. It logs `chose "…"` and resets the `/remote-control` retries, so Remote Control comes back on.
+- **No question open yet:** Claude shows only the notice "…belongs to another account, so nothing was sent" on the first message, and opens the question on the next one. cs sends again, at most once per 10 minutes per tile:
+  - the refused message itself, or
+  - `continue` when the chat is stopped on a usage limit and the refused line was cs's `/remote-control`, or
+  - the chat's own unanswered message (as → fills) when the refused line has scrolled away but the prompt shows "Once fixed, resend your message" (#3729).
+  An idle chat whose only refused line was a command is left alone.
+- **Usage-limit menu after the copy:** when every saved account is on its limit, the carried-on chat opens Claude's "What do you want to do?" (`/rate-limit-options`). cs picks "Wait here, then continue automatically at <reset>", never "Switch to usage credits" or "Upgrade your plan", which cost money (#3730). It waits until the menu has been open untouched for 45s, so someone who opened `/rate-limit-options` on purpose (to buy credits) still gets to choose.
+- **Not answered:** "Copy this session to Claude Desktop?" (no account in it), the red notice line alone (no question open), and the "Continue, and don't ask again" option, which would change a saved Claude setting.
+- **Guard:** `TestOwnerDialogKeys`, using the screen text from the user's screenshots.
