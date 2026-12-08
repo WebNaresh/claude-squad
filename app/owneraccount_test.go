@@ -1,0 +1,106 @@
+package app
+
+import (
+	"strings"
+	"testing"
+)
+
+// Claude's two account questions after a switch, as a tile shows them
+// (screenshots, 2026-12-08), answered the way the user did by hand.
+func TestOwnerDialogKeys(t *testing.T) {
+	owner := strings.Join([]string{
+		":: This session belongs to another account, so nothing was sent. Send a message to choose which account to use.",
+		"",
+		"❯ continue",
+		"",
+		"────────────────────────────",
+		" This session belongs to another account",
+		"",
+		" Started as    pradip@practicestacks.in",
+		" Logged in as  support@practicestacks.in",
+		"",
+		" ❯ Exit Claude Code",
+		"   Change login",
+		"   Copy to support@practicestacks.in and continue",
+		"   Continue, and don't ask again for pradip@practicestacks.in",
+		"   → support@practicestacks.in",
+		"",
+		" Enter to confirm · n to exit",
+		"──────────────── 🟢 practice-stack-#3717 ─",
+	}, "\n")
+	copyQ := strings.Join([]string{
+		" Copy this session to support@practicestacks.in?",
+		"",
+		" Continuing this conversation in a new account shares its history, including the files that Claude read, with that account.",
+		"",
+		"   Continue",
+		" ❯ Go Back",
+		"",
+		" Enter to confirm · n to cancel",
+		"──────────────── 🟢 practice-stack-#3717 ─",
+	}, "\n")
+	limitMenu := strings.Join([]string{
+		"❯ /rate-limit-options",
+		"",
+		"────────────────────────────",
+		" What do you want to do?",
+		"",
+		" ❯ 1. Stop and wait for limit to reset",
+		"   2. Wait here, then continue automatically at 10:20pm",
+		"   3. Switch to usage credits",
+		"   4. Upgrade your plan",
+		"",
+		" Enter to confirm · n to cancel",
+		" Work on GitHub issue #3730 in Navibyte-Innovations-Pvt-Ltd/pr… ─",
+	}, "\n")
+	desktop := strings.Replace(copyQ, "support@practicestacks.in?", "Claude Desktop?", 1)
+	notice := ":: This session belongs to another account, so nothing was sent. Send a message to choose which account to use.\n\n❯ \n"
+	answered := owner + "\n\n:: Copied to support@practicestacks.in. The original stays with pradip@practicestacks.in.\n\n❯ continue\n"
+
+	cases := []struct {
+		name, screen, choice string
+		keys                 []string
+	}{
+		{"owner question: copy and continue", owner, "Copy to support@practicestacks.in and continue", []string{"Down", "Down", "Enter"}},
+		{"copy question: continue", copyQ, "Continue", []string{"Up", "Enter"}},
+		{"already on the option", strings.Replace(strings.Replace(owner, " ❯ Exit", "   Exit", 1), "   Copy to", " ❯ Copy to", 1), "Copy to support@practicestacks.in and continue", []string{"Enter"}},
+		{"usage-limit menu: wait, never pay", limitMenu, "Wait here, then continue automatically at 10:20pm", []string{"Down", "Enter"}},
+		{"Claude Desktop copy is not this", desktop, "", nil},
+		{"notice only, no question", notice, "", nil},
+		{"question answered and gone", answered, "", nil},
+	}
+	for _, c := range cases {
+		keys, choice := ownerDialogKeys(c.screen)
+		if strings.Join(keys, ",") != strings.Join(c.keys, ",") || choice != c.choice {
+			t.Errorf("%s: got %v %q, want %v %q", c.name, keys, choice, c.keys, c.choice)
+		}
+	}
+}
+
+func TestOwnerResend(t *testing.T) {
+	notice := "∷ This session belongs to another account, so nothing was\n  sent. Send a message to choose which account to use." // wrapped by Claude
+	limited := "● Skill(prepare)\n  Loaded skill\n  ⎿ You've hit your 5-hour limit · resets 10:20pm\n\n❯ /remote-control\n\n" + notice + "\n\n❯ Once fixed, resend your message"
+	cases := []struct{ name, screen, want string }{
+		{"limited, cs's command refused: continue", limited, "continue"},
+		{"user's message refused: sent again", "● Read 2 files\n\n❯ continue\n\n:: Remote Control disconnected\n" + notice + "\n\n❯ ", "continue"},
+		{"user's own words refused: those words", "● done\n\n❯ fix the header too\n\n" + notice + "\n❯ ", "fix the header too"},
+		{"idle, only a command refused: nothing", "● done\n\n❯ /remote-control\n\n" + notice + "\n❯ ", ""},
+		{"Claude worked since: nothing", limited + "\n● Bash(ls)", ""},
+		{"no notice: nothing", "⚠ Usage limit reached\n❯ ", ""},
+	}
+	for _, c := range cases {
+		if got := ownerResend(c.screen); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestOwnerNoticeLast(t *testing.T) {
+	n := "∷ This session belongs to another account, so nothing was\n  sent. Send a message to choose which account to use."
+	if !ownerNoticeLast("⏺ Bash(ls)\n∷ Remote Control disconnected\n" + n + "\n❯ Once fixed, resend your message") {
+		t.Error("notice after Claude's last step: want true")
+	}
+	if ownerNoticeLast(n + "\n⏺ Done.") {
+		t.Error("Claude answered after the notice: want false")
+	}
+}
