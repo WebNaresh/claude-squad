@@ -4,6 +4,7 @@ import (
 	"claude-squad/session"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -121,13 +122,61 @@ func ownerDialogKeys(screen string) ([]string, string) {
 // question isn't answered twice while Claude redraws.
 var answeredOwner = map[string]time.Time{}
 
-// limitMenuSeen: when each tile's usage-limit menu was first seen open.
-var limitMenuSeen = map[string]time.Time{}
+// dialogSeen: since when each tile has shown the same question with the
+// same option highlighted. cs answers only once it sat still, so it never
+// presses keys while the user is moving through it (2026-12-08 23:14: both
+// pressed at once).
+type seenDialog struct {
+	sig   string
+	since time.Time
+}
 
-const limitMenuWait = 45 * time.Second
+var dialogSeen = map[string]seenDialog{}
 
-// continuedOwner: when cs last sent a refused message again (ownerResend).
-var continuedOwner = map[string]time.Time{}
+const (
+	dialogSettle  = 4 * time.Second
+	limitMenuWait = 45 * time.Second
+)
+
+// dialogSettled: the same question, same option highlighted, has been on
+// screen long enough to answer. A new question or a moved cursor restarts it.
+func dialogSettled(name string, keys []string, choice string, now time.Time) bool {
+	sig := choice + "|" + strings.Join(keys, ",")
+	if d, ok := dialogSeen[name]; !ok || d.sig != sig {
+		dialogSeen[name] = seenDialog{sig, now}
+		return false
+	}
+	return now.Sub(dialogSeen[name].since) >= waitFor(choice)
+}
+
+// waitFor: how long a question must sit untouched before cs answers it.
+func waitFor(choice string) time.Duration {
+	if strings.HasPrefix(choice, "Wait here") {
+		// The usage-limit menu may be open on purpose (/rate-limit-options
+		// to buy credits).
+		return limitMenuWait
+	}
+	return dialogSettle
+}
+
+// resentAt / markResent keep the resend throttle on the tmux session itself,
+// so a daemon restart (rebuild) doesn't forget it: #1045 got "continue" 3
+// times in a minute.
+func resentAt(name string) time.Time {
+	out, err := exec.Command("tmux", "show-options", "-qv", "-t", name, "@cs_owner_resent").Output()
+	if err != nil {
+		return time.Time{}
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
+	if err != nil {
+		return time.Time{}
+	}
+	return time.Unix(n, 0)
+}
+
+func markResent(name string, t time.Time) {
+	_ = exec.Command("tmux", "set-option", "-q", "-t", name, "@cs_owner_resent", strconv.FormatInt(t.Unix(), 10)).Run()
+}
 
 // ownerResend is what to send again in a tile whose last notice is Claude's
 // "belongs to another account, so nothing was sent": Claude opens its account
@@ -188,18 +237,10 @@ func answerOwnerDialogs(now time.Time) {
 		}
 		screen := session.PaneScreen(name)
 		keys, choice := ownerDialogKeys(screen)
-		if keys != nil && strings.HasPrefix(choice, "Wait here") {
-			// The usage-limit menu may be open on purpose (/rate-limit-options
-			// to buy credits): answered only once nobody touched it for a while.
-			if limitMenuSeen[name].IsZero() {
-				limitMenuSeen[name] = now
-			}
-			if now.Sub(limitMenuSeen[name]) < limitMenuWait {
-				continue
-			}
-		} else {
-			delete(limitMenuSeen, name)
+		if keys != nil && !dialogSettled(name, keys, choice, now) {
+			continue
 		}
+		delete(dialogSeen, name)
 		if keys == nil {
 			// A chat stopped on the old account's usage limit shows only the
 			// "nothing was sent" line: no question opens until a message goes
@@ -210,8 +251,8 @@ func answerOwnerDialogs(now time.Time) {
 				// resend (#3729): the chat's own unanswered message, as → fills.
 				text = lastUnsentOf(name)
 			}
-			if text != "" && now.Sub(continuedOwner[name]) > 10*time.Minute && promptEmpty(name) {
-				continuedOwner[name] = now
+			if text != "" && now.Sub(resentAt(name)) > 10*time.Minute && promptEmpty(name) {
+				markResent(name, now)
 				answeredOwner[name] = now
 				if session.PressKeys(name, text) == nil {
 					logEvent("daemon: %s: a message was refused for the other account, sent it again (%d chars) to get Claude's account question", name, len([]rune(text)))
