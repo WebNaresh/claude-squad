@@ -186,6 +186,13 @@ func init() {
 				delete(scrolled, k.target)
 				tmux.SetScrolled(k.target, false)
 			}
+			if fill := rightFillsLast(k.target, k.msg); fill != "" {
+				logKey(fmt.Sprintf("fill+%dms", time.Since(k.at).Milliseconds()), k.target, k.msg)
+				if err := pasteText(k.target, fill); err != nil {
+					logEvent("resend fill failed in %s: %v", k.target, err)
+				}
+				continue
+			}
 			logKey(fmt.Sprintf("sent+%dms", time.Since(k.at).Milliseconds()), k.target, k.msg)
 			if err := sendKey(k.target, k.msg); err != nil {
 				logEvent("key send failed to %s: %v", k.target, err)
