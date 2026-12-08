@@ -277,3 +277,42 @@ func TestExitedTileGoesToRecentlyClosed(t *testing.T) {
 		t.Errorf("Recently closed shows %d rows", len(rows))
 	}
 }
+
+// A tile's Claude that exits by itself (#3703 after /login, 2026-12-08): its
+// tmux session goes first while `claude agents` still lists the exiting
+// process as "pid-N" for one refresh, then that goes too. The chat must land
+// in Recently closed once, and an archived chat must stay archived.
+func TestClaudeExitedViaGhostGoesToRecentlyClosed(t *testing.T) {
+	m, project := autoHome(t, 0, 0, 0)
+	m.leftWidth, m.contentHeight, m.sourceControl = 60, 40, ui.NewSourceControl()
+	old := tmuxHasSession
+	tmuxHasSession = func(string) bool { return false }
+	defer func() { tmuxHasSession = old }()
+	tile := &session.ExternalSession{Kind: session.KindTmux, Name: "cc_p_i3703", Path: project, SessionID: "sid-3703"}
+	ghost := &session.ExternalSession{Kind: session.KindTerminal, Name: "pid-91886", Path: project, SessionID: "sid-3703", Pid: 91886}
+	arch := &session.ExternalSession{Kind: session.KindTerminal, Name: "pid-5", Path: project, SessionID: "sid-arch", Pid: 5}
+	m.recent = []closedEntry{{Project: project, Name: "cc_a", SessionID: "sid-arch", Archived: true}}
+	m.logSessionChanges([]*session.ExternalSession{tile, arch})
+	m.logSessionChanges([]*session.ExternalSession{ghost})
+	for _, e := range m.recent {
+		if e.SessionID == "sid-3703" {
+			t.Fatal("recorded while its Claude was still listed")
+		}
+	}
+	m.logSessionChanges(nil)
+	n := 0
+	for _, e := range m.recent {
+		if e.SessionID == "sid-3703" {
+			n++
+			if e.Archived {
+				t.Error("3703 archived")
+			}
+		}
+		if e.SessionID == "sid-arch" && !e.Archived {
+			t.Error("archived chat moved to Recently closed")
+		}
+	}
+	if n != 1 {
+		t.Fatalf("3703 entries = %d, recent = %+v", n, m.recent)
+	}
+}
