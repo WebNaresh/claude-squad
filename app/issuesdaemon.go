@@ -154,6 +154,18 @@ func RunIssuesDaemon() error {
 		nextScan = time.Now().Add(daemonEvery)
 
 		cfg := config.LoadConfig()
+		// After a restart this runner starts at login, before cs has reopened
+		// the tiles the restart closed: it saw none open and started 6 new
+		// issues on top of the 8 cs reopened a moment later (practice-stack,
+		// 2026-12-08 17:01). Wait for cs to reopen them first.
+		if why := tilesAwaitingReopen(); why != "" {
+			if said["reopen"] != why {
+				said["reopen"] = why
+				logEvent("daemon: not starting issues yet: %s", why)
+			}
+			continue
+		}
+		delete(said, "reopen")
 		sessions, _, err := session.ListExternalSessions()
 		if err != nil {
 			continue
@@ -195,6 +207,11 @@ func RunIssuesDaemon() error {
 				}
 				issues[p], issuesAt[p] = list, time.Now()
 				writeIssueCache(p, list) // the window's strip reads it
+				// That fetch can take many seconds (after a restart, 12s), so
+				// the sessions counted above are stale: count again on the
+				// next tick, with this list.
+				nextScan = time.Now()
+				continue
 			}
 			// Includes a PR of yours from the checked-out branch that lists no
 			// issues yet (gai's body can come out without "Closes #…", like
@@ -613,4 +630,18 @@ func staleDev(project string) string {
 		}
 	}
 	return "an old local dev branch has work that isn't in main; gai would switch to it under the open sessions. Merge or delete it, or close the sessions"
+}
+
+// tilesAwaitingReopen says why issues must wait for cs: the tiles open before
+// a restart (live-tiles.json) belong to an older tmux server than the one
+// running now (or none runs), so cs hasn't reopened them yet. "" = go ahead.
+func tilesAwaitingReopen() string {
+	saved, ok := loadLiveTiles()
+	if !ok || saved.Server == "" || len(saved.Tiles) == 0 {
+		return ""
+	}
+	if server := tmuxServerID(); server != saved.Server {
+		return fmt.Sprintf("%d tile(s) open before the restart aren't reopened yet; open cs to reopen them", len(saved.Tiles))
+	}
+	return ""
 }
