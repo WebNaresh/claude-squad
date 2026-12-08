@@ -585,3 +585,12 @@ Entry format: what the user saw → cause → fix → guard (test or log line) �
 - **Cause:** Claude itself exited right after "Login successful" (14:03:09; its pane had "Update installed · Restart to update"), so its tmux session closed. For one refresh `claude agents` still listed the exiting process as `pid-91886` (same chat id), so the /exit check skipped the tile ("still open under another name"); then the `pid-` entry went, and KindTerminal entries were never recorded.
 - **Fix:** a KindTerminal entry with a chat id (a Claude in another terminal, or a tile's exiting Claude) counts when it ends; shells have no chat id. Skipped if closed with ⌃Space W (any of its close keys, ghost key included) or already archived (`endedOnItsOwn`, `app/app.go`). #3703 added back by hand.
 - **Guard:** `TestClaudeExitedViaGhostGoesToRecentlyClosed`.
+
+## Restart: issue runner started 6 new issues on top of the reopened tiles (2026-12-08)
+
+- **Seen:** practice-stack had 6 issue tiles before a Mac restart; after it, 14. Log: `17:01:47 lost tiles: reopened …` (8 practice-stack tiles), then `17:01:59 daemon: practice-stack: 0 running, 6 free` → queued #3714 #3722 #3724–#3727.
+- **Cause:** the issue runner (`cs --issues-daemon`, launchd at login) started at 17:01:36, 11s before cs. Its scan listed the sessions (none yet), then spent ~12s in `gh issue list` and used that stale "0 running" after cs had reopened the tiles.
+- **Fix (`app/issuesdaemon.go`):**
+  - The runner starts no issues while `live-tiles.json` names an older tmux server than the one running now (or none runs). That means cs hasn't reopened the restart's tiles yet. Log: `not starting issues yet: N tile(s) open before the restart aren't reopened yet`.
+  - After a fresh `gh issue list` it counts sessions again on the next tick instead of using the count from before the fetch.
+- **Guard:** `TestIssuesWaitForTilesToReopen`.
