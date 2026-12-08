@@ -1724,12 +1724,24 @@ var tmuxHasSession = func(name string) bool {
 }
 
 func (m *home) endedOnItsOwn(e *session.ExternalSession, now []*session.ExternalSession) bool {
-	if e.Kind == session.KindTerminal || e.SessionID == "" || strings.HasPrefix(e.Name, session.TermPrefix) ||
+	// A KindTerminal entry with a chat id is a Claude in another terminal,
+	// or a tile's Claude caught for one refresh after its pane closed (#3703
+	// after /login, 2026-12-08): the end of either is a closed chat. Shells
+	// have no chat id.
+	if e.SessionID == "" || strings.HasPrefix(e.Name, session.TermPrefix) ||
 		m.projectOf(e.Path) == "" {
 		return false
 	}
-	if at, ok := m.justClosed[e.Name]; ok && time.Since(at) < justClosedFor {
-		return false
+	keys := append(closedKeys(e.Name, e.SessionID, e.Pid), ghostKey(e.SessionID))
+	for _, k := range keys {
+		if at, ok := m.justClosed[k]; ok && time.Since(at) < justClosedFor {
+			return false
+		}
+	}
+	for _, x := range m.recent {
+		if x.SessionID == e.SessionID && x.Archived {
+			return false // archived stays archived
+		}
 	}
 	for _, x := range now {
 		if x.SessionID == e.SessionID {
