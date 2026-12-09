@@ -134,7 +134,7 @@ type seenDialog struct {
 var dialogSeen = map[string]seenDialog{}
 
 const (
-	dialogSettle  = 4 * time.Second
+	dialogSettle  = 3 * time.Second
 	limitMenuWait = 45 * time.Second
 )
 
@@ -221,6 +221,26 @@ func ownerResend(screen string) string {
 	return ""
 }
 
+// rcReset: tiles whose /remote-control tries start over, cleared by the
+// daemon's main loop (it owns rcTries; this check runs on its own goroutine).
+var rcReset = make(chan string, 64)
+
+// watchOwnerDialogs checks every tile each second, on its own goroutine: the
+// daemon's main loop blocks for 20-30s while it lists issues, and the user
+// answered the question by hand before cs looked (#3745, 2026-12-09 08:57).
+func watchOwnerDialogs(stop <-chan struct{}) {
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case now := <-t.C:
+			answerOwnerDialogs(now)
+		}
+	}
+}
+
 // answerOwnerDialogs answers Claude's account question in every Claude tile
 // showing it. Cheap: one tmux list and a capture per tile.
 func answerOwnerDialogs(now time.Time) {
@@ -267,7 +287,10 @@ func answerOwnerDialogs(now time.Time) {
 		logEvent("daemon: %s: answered Claude's question (account or usage limit): %q", name, choice)
 		// Remote Control was refused while the chat sat on the old account:
 		// let the usual retries type /remote-control again.
-		delete(rcTries, name)
+		select { // the main loop owns rcTries; it clears this tile's entry
+		case rcReset <- name:
+		default:
+		}
 	}
 }
 
