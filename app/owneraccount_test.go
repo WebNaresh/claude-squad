@@ -135,3 +135,35 @@ func TestDialogSettled(t *testing.T) {
 		t.Fatal("usage-limit menu never answered")
 	}
 }
+
+// #1306 (2026-12-09): the copy question with the tile's status lines under it
+// stayed open; the footer was more than 6 lines from the bottom.
+func TestOwnerDialogKeysUnderStatusLines(t *testing.T) {
+	screen := strings.Join([]string{
+		"❯ /remote-control",
+		"",
+		"❯ send prrof",
+		"────────────────────────────────────────",
+		"  Copy this session to support@practicestacks.in?",
+		"",
+		"  Continuing this conversation in a new account shares its history, including",
+		"  the files that Claude read, with that account.",
+		"",
+		"    Continue",
+		"  ❯ Go Back",
+		"",
+		"  Enter to confirm · n to cancel",
+		"",
+		"────────────────────── 🟢 stop-hook-feedback-prepare-app-#1306 ─",
+		"",
+		"  🟢 [CAVEMAN] #1306",
+		"  ⏵⏵ auto mode on (shift+tab to cycle) · PR #1313 · esc to interrupt",
+		"                                        ✔ Update installed · /restart to apply",
+		"",
+		"",
+	}, "\n")
+	keys, choice := ownerDialogKeys(screen)
+	if choice != "Continue" || strings.Join(keys, ",") != "Up,Enter" {
+		t.Fatalf("got %v %q", keys, choice)
+	}
+}
