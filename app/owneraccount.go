@@ -26,21 +26,25 @@ var menuNumber = regexp.MustCompile(`^\d+\.\s+`)
 // nil when neither question is the last thing on screen.
 func ownerDialogKeys(screen string) ([]string, string) {
 	lines := strings.Split(screen, "\n")
-	end := -1 // the question's "Enter to confirm" footer, the last one on screen
-	for i := len(lines) - 1; i >= 0; i-- {
-		if l := strings.TrimSpace(lines[i]); l != "" {
-			if strings.HasPrefix(l, "Enter to confirm") {
-				end = i
-			}
+	end := -1 // the question's "Enter to confirm" footer
+	// It sits above the tile's own lines: the title rule, the status line,
+	// "auto mode on", "✔ Update installed…". Six lines were too few and the
+	// copy question stayed open (#1306, 2026-12-09 12:10).
+	for i, seen := len(lines)-1, 0; i >= 0 && seen < 12; i-- {
+		l := strings.TrimSpace(lines[i])
+		if l == "" {
+			continue
+		}
+		seen++
+		if strings.HasPrefix(l, "Enter to confirm") {
+			end = i
 			break
 		}
-	}
-	if end < 0 {
-		// The footer can sit above the tile's own status lines.
-		for i := len(lines) - 1; i >= 0 && i >= len(lines)-6; i-- {
-			if strings.HasPrefix(strings.TrimSpace(lines[i]), "Enter to confirm") {
-				end = i
-				break
+		// Claude's prompt or its own output below: the question was answered
+		// and the chat went on. An open question hides the prompt.
+		for _, p := range []string{"❯", "∷", "::", "⏺", "●", "✻"} {
+			if strings.HasPrefix(l, p) {
+				return nil, ""
 			}
 		}
 	}
