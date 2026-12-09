@@ -77,7 +77,11 @@ func RunIssuesDaemon() error {
 	colored := loadColors()          // the /color cs gave each issue session ("" = the user's own)
 	comments := loadCommentState()   // GitHub comments already typed into issue tiles (issuecomments.go)
 	nextLimitCheck := time.Time{}
-	nextOwnerCheck := time.Time{}
+	// Claude's "This session belongs to another account" question after an
+	// account switch: answered on its own clock (owneraccount.go).
+	ownerStop := make(chan struct{})
+	defer close(ownerStop)
+	go watchOwnerDialogs(ownerStop)
 	nextScan := time.Time{}
 
 	for {
@@ -88,11 +92,14 @@ func RunIssuesDaemon() error {
 		case <-time.After(time.Second):
 		}
 
-		// Claude's "This session belongs to another account" question after
-		// an account switch: answered within a couple of seconds (owneraccount.go).
-		if time.Since(nextOwnerCheck) >= 0 {
-			nextOwnerCheck = time.Now().Add(2 * time.Second)
-			answerOwnerDialogs(time.Now())
+	drain:
+		for {
+			select {
+			case name := <-rcReset:
+				delete(rcTries, name)
+			default:
+				break drain
+			}
 		}
 
 		// Usage-limit resumes on their own clock: the issue scan below waits
