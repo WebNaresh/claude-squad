@@ -261,6 +261,9 @@ func answerOwnerDialogs(now time.Time) {
 			continue
 		}
 		delete(dialogSeen, name)
+		if keys == nil && !strings.Contains(screen, ownerDialogHead) {
+			continue // the usual case: no notice, so no scroll-back read each second
+		}
 		if keys == nil {
 			// A chat stopped on the old account's usage limit shows only the
 			// "nothing was sent" line: no question opens until a message goes
