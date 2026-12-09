@@ -619,3 +619,9 @@ Entry format: what the user saw → cause → fix → guard (test or log line) �
 - **Never presses keys while the user does:** cs answers only after the same question, with the same option highlighted, sat still for 3s (`dialogSettled`); a key press by the user starts the wait again. On 2026-12-08 23:14 the user and cs pressed keys in the same second.
 - **Resend limit survives restarts:** the 10-minute limit is kept on the tmux session (`@cs_owner_resent`), not in memory: a rebuild restarted the runner and #1045 got `continue` 3 times in a minute.
 - **Guard:** `TestOwnerDialogKeys`, using the screen text from the user's screenshots; `TestDialogSettled`. Live check: a fake tile with both questions (copy one with "Go Back" highlighted and no numbers, as in the screenshot) was answered in 4s and 12s.
+
+## Tile names turned into "continue-app", "usage-limit-reached-a-short" (2026-12-09)
+
+- **Seen:** issue tiles first named from their task ("team-scope-on-tasks-still-#3771") showed names like "usage-limit-reached-a-short-#3771", "learn-new-skills-#3745", "continue-app-#3747", "stop-hook-feedback-prepare-app-#1306". 31 chats in 3 days.
+- **Cause:** "Copy to <account> and continue" (answered by cs since the account-switch fix above) makes a NEW Claude session id. `~/.claude/hooks/auto-session-name.sh` names each session once, from its first prompt, and the copy's first prompt is `continue`, the usage-limit text or a hook's feedback.
+- **Fix (in the hook, shared `~/claude-config`):** a session with no name yet looks in its transcript for an earlier session id (the copy keeps the original's lines), follows copies of copies back to the first chat (up to 6), and takes that chat's name, issue numbers and rename-skips. Existing 31 chats were given their first chat's name; the old ones are in `~/.claude/.session-named/<id>.base.pre-copyfix`. The tile title updates on the chat's next message.
