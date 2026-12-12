@@ -3,6 +3,7 @@ package app
 import (
 	"claude-squad/config"
 	"claude-squad/session"
+	"claude-squad/session/whatsapp"
 	"fmt"
 	"os"
 	"os/exec"
@@ -82,6 +83,9 @@ func RunIssuesDaemon() error {
 	ownerStop := make(chan struct{})
 	defer close(ownerStop)
 	go watchOwnerDialogs(ownerStop)
+	// WhatsApp linked device (Ctrl+Space B): this process owns the one
+	// connection, so it keeps working with the TUI closed.
+	go (&whatsapp.Runner{Log: logEvent}).Run(ownerStop)
 	nextScan := time.Time{}
 
 	for {
@@ -113,6 +117,7 @@ func RunIssuesDaemon() error {
 				}
 				colorIssueSessions(list, colored)
 				deliverIssueComments(list, comments, time.Now())
+				sendProofAfterRC(list, limitDone, time.Now())
 			}
 		}
 
