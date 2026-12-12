@@ -1,0 +1,70 @@
+package app
+
+import (
+	"testing"
+	"time"
+)
+
+// The #1311 tile's screen (2026-12-10): Remote Control failed at start, so
+// the reply asked the user to type /rc and say "send proof".
+const rcAskScreen = `  I couldn't attach the screenshot here because Remote
+  Control isn't connected.
+
+  ⚠ Your action:
+  1. Type /rc in this tile, then say "send proof", and
+     I'll send the marked screenshots (this one plus the
+     earlier three).
+  2. Run /stage to pick up this change (3 files, not
+     staged yet).
+
+✻ Cooked for 4m 36s · done 8:01 AM
+`
+
+const rcInput = `
+───────────────── 🟢 check-this-issue-and-properly-#1311 ─
+❯ 
+──────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)
+`
+
+func TestRCProofStep(t *testing.T) {
+	cases := []struct {
+		name, screen, want string
+	}{
+		{"asked, nothing typed", rcAskScreen + rcInput, "rc"},
+		{"typed, not on yet", rcAskScreen + "\n❯ /remote-control\n" + rcInput, "wait"},
+		{"on: send proof", rcAskScreen + "\n❯ /remote-control\n\n  /remote-control is active · Continue here, on your\n  phone\n" + rcInput, "proof"},
+		{"proof already sent", rcAskScreen + "\n❯ /remote-control\n\n  /remote-control is active\n\n❯ send proof\n\n⏺ Sending.\n" + rcInput, ""},
+		{"user wrote after the ask", rcAskScreen + "\n❯ never mind\n" + rcInput, ""},
+		{"no ask", "⏺ Done.\n\n  ⚠ Your action: none, safe to close this session.\n" + rcInput, ""},
+		// A chat explaining the feature quotes the ask outside its action list.
+		{"quoted in prose", "⏺ When a reply says type /rc in this tile, then say \"send proof\",\n  cs now does it.\n\n  ⚠ Your action: none, safe to close this session.\n" + rcInput, ""},
+		{"no input box", rcAskScreen, ""},
+		// The rule's own wording: backticks round /rc.
+		{"backticks", "⏺ Done.\n\n  ⚠ Your action:\n  1. type `/rc` in this tile, then say \"send proof\"\n" + rcInput, "rc"},
+	}
+	for _, c := range cases {
+		if got := rcProofStep(c.screen); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestRCProofDue(t *testing.T) {
+	now := time.Now()
+	if !rcProofDue("rc", 0, time.Time{}, now) {
+		t.Error("first try should be due")
+	}
+	if rcProofDue("wait", 0, time.Time{}, now) {
+		t.Error("a /remote-control typed by the user gets time to connect")
+	}
+	if rcProofDue("rc", 1, now.Add(-30*time.Second), now) {
+		t.Error("retry before 90s")
+	}
+	if !rcProofDue("wait", 1, now.Add(-91*time.Second), now) {
+		t.Error("retry after 90s")
+	}
+	if rcProofDue("rc", 3, now.Add(-time.Hour), now) {
+		t.Error("gives up after 3 tries")
+	}
+}
