@@ -137,3 +137,14 @@ func InlineList(text string) bool {
 	}
 	return false
 }
+
+// MaxHumanLen: the longest message a person really types on WhatsApp. The
+// developer's own longest work messages are ~350 characters.
+const MaxHumanLen = 450
+
+// TooLong: over MaxHumanLen characters (links don't count: they're pasted).
+func TooLong(text string) bool {
+	return len([]rune(urlRe.ReplaceAllString(text, ""))) > MaxHumanLen
+}
+
+var urlRe = regexp.MustCompile(`https?://\S+`)
