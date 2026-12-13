@@ -206,3 +206,36 @@ func TestRouteOneTile(t *testing.T) {
 		t.Fatalf("watches = %d, want 2", n)
 	}
 }
+
+// A reply days later, no tile following: the tile that last wrote gets it.
+func TestAdoptFromLog(t *testing.T) {
+	watchHome(t)
+	old := tileAlive
+	defer func() { tileAlive = old }()
+	tileAlive = func(tile string) bool { return tile == "cc_ps_i3892" }
+	logSent(SentEntry{At: time.Now().Add(-2 * time.Hour), Chat: sagar, Name: "Xlrate", Kind: "message", Text: "hi", Tile: "cc_closed", Dir: "/r"})
+	logSent(SentEntry{At: time.Now().Add(-time.Hour), Chat: sagar, Name: "Xlrate", Kind: "message", Text: "sign in with OTP", Tile: "cc_ps_i3892", Session: "abc"})
+	if got := adoptFromLog(sagar); got != "cc_ps_i3892" {
+		t.Fatalf("adopted %q", got)
+	}
+	if _, ok := getWatch(sagar, "cc_ps_i3892"); !ok {
+		t.Fatal("no watch made")
+	}
+	if adoptFromLog(sagar) != "" {
+		t.Fatal("adopted twice")
+	}
+	if n := len(SentLog(sagar)); n != 2 {
+		t.Fatalf("log = %d", n)
+	}
+}
+
+func TestAdoptClosedTileForDraft(t *testing.T) {
+	watchHome(t)
+	old := tileAlive
+	defer func() { tileAlive = old }()
+	tileAlive = func(string) bool { return false }
+	logSent(SentEntry{At: time.Now().Add(-time.Hour), Chat: sagar, Name: "Xlrate", Kind: "message", Tile: "cc_gone", Dir: "/repo"})
+	if got := adoptFromLog(sagar); got != "cc_gone" {
+		t.Fatalf("adopted %q", got)
+	}
+}
