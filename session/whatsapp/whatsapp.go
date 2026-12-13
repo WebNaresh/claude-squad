@@ -67,6 +67,10 @@ type Chat struct {
 type Outgoing struct {
 	To   string `json:"to"`
 	Text string `json:"text"`
+	// Tile and Dir: the Claude session that sent it, so replies go back
+	// there (watch.go). Empty for sends from the cs window.
+	Tile string `json:"tile,omitempty"`
+	Dir  string `json:"dir,omitempty"`
 }
 
 // Result is written next to an Outgoing once the runner handled it.
@@ -233,7 +237,8 @@ func Queue(to, text string, wait time.Duration) (Result, error) {
 		return Result{}, err
 	}
 	id := fmt.Sprintf("%d", time.Now().UnixNano())
-	if err := writeJSON(filepath.Join(out, id+".json"), Outgoing{To: to, Text: text}); err != nil {
+	dir, _ := os.Getwd()
+	if err := writeJSON(filepath.Join(out, id+".json"), Outgoing{To: to, Text: text, Tile: CurrentTile(), Dir: dir}); err != nil {
 		return Result{}, err
 	}
 	done := filepath.Join(out, id+".result")
@@ -437,7 +442,9 @@ func (r *Runner) onEvent(evt any) {
 		cli, pairing := r.client, r.pairing
 		r.mu.Unlock()
 		if cli != nil && !pairing {
-			r.recordMessage(cli, e)
+			if key, ok := r.recordMessage(cli, e); ok {
+				r.onReply(cli, e, key.String())
+			}
 			r.onMessage(cli, e)
 		}
 	case *events.HistorySync:
@@ -528,7 +535,7 @@ func (r *Runner) sendQueued(ctx context.Context, cli *whatsmeow.Client) {
 		}
 		sctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		msg := &waE2E.Message{Conversation: proto.String(m.Text)}
-		var tagged []string
+		var tagged, taggedIDs []string
 		if jid.Server == types.GroupServer && strings.Contains(m.Text, "@") {
 			if text, ids, names := mentionText(m.Text, groupMembers(sctx, cli, jid)); len(ids) > 0 {
 				msg = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
@@ -536,6 +543,11 @@ func (r *Runner) sendQueued(ctx context.Context, cli *whatsmeow.Client) {
 					ContextInfo: &waE2E.ContextInfo{MentionedJID: ids},
 				}}
 				tagged = names
+				for _, id := range ids {
+					if j, err := types.ParseJID(id); err == nil {
+						taggedIDs = append(taggedIDs, j.User)
+					}
+				}
 			}
 		}
 		resp, err := cli.SendMessage(sctx, jid, msg)
@@ -547,6 +559,7 @@ func (r *Runner) sendQueued(ctx context.Context, cli *whatsmeow.Client) {
 			continue
 		}
 		storeMessages(jid.ToNonAD().String(), Record{ID: resp.ID, At: time.Now(), From: "me", FromMe: true, Text: m.Text})
+		watchSent(m.Tile, m.Dir, jid.ToNonAD().String(), name, taggedIDs)
 		_ = writeJSON(res, Result{OK: true, Chat: name, Mentioned: tagged})
 		r.Log("whatsapp: sent a message (%d chars)", len([]rune(m.Text)))
 	}
