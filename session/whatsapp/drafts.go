@@ -228,6 +228,9 @@ func (r *Runner) onMessage(cli *whatsmeow.Client, evt *events.Message) {
 	if !ok {
 		return
 	}
+	if _, watched := ReadWatches()[chatKey(cli, info).String()]; watched {
+		return // a session is waiting for this reply: it answers (watch.go)
+	}
 	text, ci := messageText(evt.Message)
 	if strings.TrimSpace(text) == "" {
 		return
