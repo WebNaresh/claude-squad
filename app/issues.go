@@ -70,7 +70,21 @@ func (m *home) openIssuePicker() tea.Cmd {
 // newIssuePicker opens the picker on project, showing its last issue list
 // at once (if any) while the fresh one loads.
 func (m *home) newIssuePicker(project string) {
-	m.newIssuePickerTicking(project, 0, "")
+	tick, slots := m.freeSlotTicks(project)
+	m.newIssuePickerTicking(project, tick, "")
+	m.issuePicker.Slots = slots
+}
+
+// freeSlotTicks: the picker opened by hand ticks as many issues as there are
+// free session slots (the limit minus what's running), like the auto loop.
+// None free → nothing ticked (-1), and the note says why.
+func (m *home) freeSlotTicks(project string) (int, string) {
+	limit, running := sessionLimit(project), m.autoRunning(project)
+	free := limit - running
+	if free <= 0 {
+		return -1, fmt.Sprintf("%d running, none free: nothing ticked", running)
+	}
+	return free, fmt.Sprintf("%d running, %d free", running, free)
 }
 
 // newIssuePickerTicking opens the picker ticking tick issues (0: the
@@ -299,6 +313,10 @@ func (m *home) handleIssuePickerKey(msg tea.KeyMsg) tea.Cmd {
 		if err := m.stepLimit(p, delta); err != nil {
 			return m.handleError(err)
 		}
+		// A new limit means a new number of free slots: tick that many.
+		tick, slots := m.freeSlotTicks(p.Project)
+		p.Slots = slots
+		p.Retick(tick)
 		return nil
 	}
 	if msg.String() == "s" && !p.Loading {
