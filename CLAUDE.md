@@ -12,7 +12,7 @@ Personal fork of `smtg-ai/claude-squad`: a Go + tmux terminal UI that runs many 
 - `session/accounts.go` — saved Claude logins (`cs account add|list|use|remove`) and the switch on a usage limit (`app/limitresume.go`). Why and past bugs: `docs/issue-log.md` ("Switch Claude account").
 - `daemon/daemon.go` — background loop (auto-yes today; issue polling goes here).
 - `config/config.go`, `config/state.go` — saved settings and instance state.
-- `session/whatsapp/` — WhatsApp linked device (QR, send, read, drafts), owned by the issue runner; window `app/whatsapppanel.go`, CLI `whatsappcmd.go`. Why and what's next: `docs/fork-requirements.md` → WhatsApp.
+- `session/whatsapp/` — WhatsApp linked device (QR, send, read, drafts), owned by the issue runner; window `app/whatsapppanel.go`, CLI `whatsappcmd.go`; `cs transcribe <file>` (`transcribecmd.go`) is the same voice pipeline for any audio/video, used by every Claude session (`~/.claude/docs/transcription.md`). Why and what's next: `docs/fork-requirements.md` → WhatsApp.
 - `ui/projecttabs.go` — project tab row. `session/external.go` — Claude sessions started outside cs (launcher: `scripts/claude-tmux`, symlinked as `~/.claude-squad/bin/claude`).
 
 ## Build / test
