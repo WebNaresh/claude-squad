@@ -27,6 +27,7 @@ var whatsappCmd = &cobra.Command{
 		"edit --to <chat> [--id] --text <new>: change your message (latest by default; WhatsApp allows ~15 min).\n" +
 		"delete --to <chat> [--id] --confirm: delete your message for everyone.\n" +
 		"send-file --to <chat> --file <path> [--text caption]: send a photo (jpg/png/webp) or any file as a document.\n" +
+		"allow --to <chat> [--hours 12] / allow --off: this tile may message that chat without asking each time (only when the user asked for it in this tile; max 12 h; delete still asks). allowed: list.\n" +
 		"history [name|number] [-n 20]: what cs sent there, and from which Claude session (tile, session id, project).\n" +
 		"watching: chats whose replies go to a Claude tile. unwatch <name|number>: stop that (no name, inside a tile: all of its chats).\n" +
 		"unlink: log cs out of WhatsApp (Ctrl+Space B links it again).",
@@ -200,6 +201,43 @@ var whatsappCmd = &cobra.Command{
 				return fmt.Errorf("not sent: %s", res.Error)
 			}
 			fmt.Printf("sent %s to %s\n", file, res.Chat)
+		case "allow":
+			// Only when the user's own message in this tile asked for it.
+			tile := whatsapp.CurrentTile()
+			if tile == "" {
+				return fmt.Errorf("run it inside the Claude tile that should send on its own")
+			}
+			to, _ := cmd.Flags().GetString("to")
+			if off, _ := cmd.Flags().GetBool("off"); off {
+				chat := ""
+				if to != "" {
+					jid, _, err := whatsapp.ResolveChat(to)
+					if err != nil {
+						return err
+					}
+					chat = jid
+				}
+				fmt.Printf("auto-send off (%d stopped): this tile asks Send / Edit / Don't send again\n", whatsapp.Disallow(tile, chat))
+				return nil
+			}
+			if to == "" {
+				return fmt.Errorf("usage: cs whatsapp allow --to <chat> [--hours 12] (or --off)")
+			}
+			jid, name, err := whatsapp.ResolveChat(to)
+			if err != nil {
+				return err
+			}
+			h, _ := cmd.Flags().GetFloat64("hours")
+			g := whatsapp.Allow(tile, jid, name, time.Duration(h*float64(time.Hour)))
+			fmt.Printf("auto-send ON: this tile messages %s without asking each time, until %s. Deleting still asks. Stop: cs whatsapp allow --off\n", name, g.Until.Local().Format("02 Jan 15:04"))
+		case "allowed":
+			gs := whatsapp.Grants()
+			if len(gs) == 0 {
+				fmt.Println("no tile may message anyone without asking")
+			}
+			for _, g := range gs {
+				fmt.Printf("%s → %s, until %s\n", g.Tile, g.Name, g.Until.Local().Format("02 Jan 15:04"))
+			}
 		case "history":
 			// Who sent what, from which Claude session (sent log).
 			q := strings.Join(args[1:], " ")
@@ -349,13 +387,18 @@ var whatsappCmd = &cobra.Command{
 				return fmt.Errorf("not sent: %s", res.Error)
 			}
 			fmt.Printf("sent to %s\n", res.Chat)
+			if jid, _, err := whatsapp.ResolveChat(to); err == nil {
+				if g, ok := whatsapp.Allowed(whatsapp.CurrentTile(), jid); ok {
+					fmt.Printf("(auto-send on until %s)\n", g.Until.Local().Format("15:04"))
+				}
+			}
 			if len(res.Mentioned) > 0 {
 				fmt.Printf("mentioned: %s\n", strings.Join(res.Mentioned, ", "))
 			} else if strings.Contains(text, "@") {
 				fmt.Println("no @mention made: no single group member matched the name after @ (it went as plain text)")
 			}
 		default:
-			return fmt.Errorf("unknown: %s (status|chats|read|send|send-file|edit|delete|react|history|transcribe|watch|watching|unwatch|unlink)", args[0])
+			return fmt.Errorf("unknown: %s (status|chats|read|send|send-file|edit|delete|react|allow|allowed|history|transcribe|watch|watching|unwatch|unlink)", args[0])
 		}
 		return nil
 	},
@@ -370,6 +413,8 @@ func init() {
 	whatsappCmd.Flags().String("reply-to", "", "send: quote a message, like WhatsApp's Reply: latest (their newest) or a message id")
 	whatsappCmd.Flags().Bool("raw", false, "read: voice notes as whisper heard them, before clean-up (slips kept), with the audio file while kept")
 	whatsappCmd.Flags().Bool("ids", false, "read: show each message's id (for --reply-to / react --id)")
+	whatsappCmd.Flags().Bool("off", false, "allow: end auto-send (this tile; with --to only that chat)")
+	whatsappCmd.Flags().Float64("hours", 12, "allow: how long auto-send lasts (max 12)")
 	whatsappCmd.Flags().String("file", "", "send-file: the photo or document to send")
 	whatsappCmd.Flags().Bool("confirm", false, "delete: the user said yes (deleting for everyone can't be undone)")
 	whatsappCmd.Flags().Bool("force", false, "send: even if new messages arrived since you last read the chat")
