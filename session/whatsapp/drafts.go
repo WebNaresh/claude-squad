@@ -295,7 +295,10 @@ var ollamaURL = "http://localhost:11434/api/generate"
 var checkModels = []string{"qwen2.5:7b", "qwen2.5:14b", "llama3.1:8b", "gemma2:9b", "qwen2.5:3b", "llama3.2:3b"}
 
 // ollamaModel returns the best installed check model, or "" for none.
-var ollamaModel = func() string {
+var ollamaModel = func() string { return installedModel(checkModels) }
+
+// installedModel returns the first of models that Ollama has, or "".
+func installedModel(models []string) string {
 	c := http.Client{Timeout: 3 * time.Second}
 	resp, err := c.Get(strings.TrimSuffix(ollamaURL, "/generate") + "/tags")
 	if err != nil {
@@ -314,7 +317,7 @@ var ollamaModel = func() string {
 	for _, m := range tags.Models {
 		have[m.Name] = true
 	}
-	for _, m := range checkModels {
+	for _, m := range models {
 		if have[m] {
 			return m
 		}
