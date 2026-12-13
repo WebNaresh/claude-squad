@@ -40,3 +40,18 @@ func TestDisplayMentions(t *testing.T) {
 		t.Errorf("DisplayMentions = %q", got)
 	}
 }
+
+func TestInlineList(t *testing.T) {
+	bad := "@Siddhi Bhosale checked, looks good. Cover is clear, facts are correct. 3 small fixes: a) Cover Alt Text is empty. Add something like X. b) The Book a Free Demo link goes to the homepage. c) Section titles are bold text."
+	good := "@Siddhi Bhosale checked, looks good\n3 small fixes:\n\n1. cover alt text is empty\n2. demo link goes to homepage\n3. section titles should be H2"
+	if !InlineList(bad) || InlineList(good) || InlineList("ok sir 1. done") {
+		t.Fatalf("bad=%v good=%v", InlineList(bad), InlineList(good))
+	}
+}
+
+func TestQuoteTextHidesLocalNotes(t *testing.T) {
+	got := quoteText("[photo] cover (file: /Users/x/.claude-squad/whatsapp/photos/A1.jpg)")
+	if got != "[photo] cover" || quoteText("[voice note 0:05] (transcribing…)") != "[voice note 0:05]" {
+		t.Fatalf("got %q", got)
+	}
+}
