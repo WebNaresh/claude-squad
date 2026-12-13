@@ -874,8 +874,14 @@ func (m *home) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		// Clicks on the project tab row: switch tab or add a project.
 		// Clicks on the status bar (the last row).
-		if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && msg.Y == m.screenHeight-1 && m.state == stateDefault {
+		// The row above (the key bar) counts too: its buttons are one row
+		// tall, and on 2026-12-13 eleven clicks on "↑102" landed on row 77,
+		// one above the status line, and pushed nothing. Nothing on the key
+		// bar is clickable, and a push or pull still asks first.
+		if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && m.state == stateDefault &&
+			(msg.Y == m.screenHeight-1 || msg.Y == m.screenHeight-2) {
 			if cmd, ok := m.clickBottomRow(msg.X); ok {
+				logEvent("click %d,%d: status line button", msg.X, msg.Y)
 				return m, cmd
 			}
 		}
