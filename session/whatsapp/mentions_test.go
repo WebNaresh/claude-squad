@@ -2,6 +2,7 @@ package whatsapp
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"go.mau.fi/whatsmeow/types"
@@ -53,5 +54,27 @@ func TestQuoteTextHidesLocalNotes(t *testing.T) {
 	got := quoteText("[photo] cover (file: /Users/x/.claude-squad/whatsapp/photos/A1.jpg)")
 	if got != "[photo] cover" || quoteText("[voice note 0:05] (transcribing…)") != "[voice note 0:05]" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestTooLong(t *testing.T) {
+	if TooLong("ok sir done") || !TooLong(strings.Repeat("x", 500)) {
+		t.Fatal("length check wrong")
+	}
+	if TooLong("see https://www.practicestacks.in/" + strings.Repeat("a", 600)) {
+		t.Fatal("a long link counted as typing")
+	}
+}
+
+func TestSecretFile(t *testing.T) {
+	for _, p := range []string{"/x/.env.local", "/Users/a/.ssh/id_ed25519", "/x/api.key", "/x/google-credentials.json"} {
+		if !secretFile(p) {
+			t.Errorf("%s not blocked", p)
+		}
+	}
+	for _, p := range []string{"/x/invoice.pdf", "/x/screen.png"} {
+		if secretFile(p) {
+			t.Errorf("%s blocked", p)
+		}
 	}
 }
