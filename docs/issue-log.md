@@ -779,3 +779,8 @@ Entry format: what the user saw → cause → fix → guard (test or log line) �
 - **Seen:** the glitchgrab tile tried to send Prajakta the chapter 4 note and link after the user typed "continue"; Claude Code's auto mode blocked both (the second used `--force`). After "send message" they went out at 23:29.
 - **Cause:** no Send / Edit / Don't send question was asked; "continue" isn't permission to message a person, and `--force` looks like getting around a safeguard.
 - **Fix (docs only):** `~/.claude/docs/whatsapp-message.md` → Never and the whatsapp skill: every send/react/edit/delete/send-file to a person goes through `AskUserQuestion` in the same turn; never `--force` past a cs check (links don't count toward length); after a block, ask instead of retrying.
+
+## Asking Send for every message to a tester was too much (2026-12-13 23:56)
+
+- **Asked:** the glitchgrab tile sends Prajakta chapter after chapter; the user wants it to talk to her directly, controlled per session.
+- **Built:** `cs whatsapp allow --to <chat> [--hours]` records that THIS tile may message THAT chat without the Send / Edit / Don't send question, at most 12 h, and only while the tile is open (`grants.json`, `session/whatsapp/grants.go`); `allow --off` and `allowed`. Reply alerts say "AUTO-SEND IS ON"; `send` prints "(auto-send on until HH:MM)". Doc/skill: run `allow` only when the user's own message in that tile asks for it; deleting and other chats still ask. Guard: `TestGrants`.
