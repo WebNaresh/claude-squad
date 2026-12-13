@@ -98,6 +98,7 @@ func (r *Runner) transcribeLater(cli *whatsmeow.Client, chat, id, line string, a
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
+		var raw string
 		text, err := func() (string, error) {
 			data, err := cli.Download(ctx, a)
 			if err != nil {
@@ -109,8 +110,11 @@ func (r *Runner) transcribeLater(cli *whatsmeow.Client, chat, id, line string, a
 			if err := os.WriteFile(f, data, 0o600); err != nil {
 				return "", err
 			}
-			defer os.Remove(f)
-			return Transcribe(ctx, f)
+			// Kept audioKeep, so `cs whatsapp transcribe` can redo it.
+			cleanOldAudio()
+			t, rw, err := TranscribeBoth(ctx, f)
+			raw = rw
+			return t, err
 		}()
 		if err != nil {
 			updateRecord(chat, id, line+" (not transcribed: "+err.Error()+")")
@@ -118,6 +122,7 @@ func (r *Runner) transcribeLater(cli *whatsmeow.Client, chat, id, line string, a
 			return
 		}
 		updateRecord(chat, id, line+" "+text)
+		setRecordRaw(chat, id, line+" "+raw, AudioFile(id))
 		r.Log("whatsapp: transcribed a voice note (%d chars)", len([]rune(text)))
 	}()
 }
@@ -173,23 +178,37 @@ func tool(name string) string {
 // Transcribe turns an audio file (WhatsApp .ogg/.opus, .m4a, .mp3, …) into
 // text on this Mac. The language is detected per note.
 func Transcribe(ctx context.Context, audio string) (string, error) {
+	text, _, err := TranscribeBoth(ctx, audio)
+	return text, err
+}
+
+// TranscribeBoth returns the text to show and whisper's raw text before any
+// clean-up. The raw text keeps slips and repeats the clean-up smooths away
+// (glitchgrab #1053: a tester reading scripts aloud to find where she
+// stumbles; two different readings came out word for word the same).
+func TranscribeBoth(ctx context.Context, audio string) (string, string, error) {
+	text, raw, err := transcribe(ctx, audio)
+	return text, raw, err
+}
+
+func transcribe(ctx context.Context, audio string) (string, string, error) {
 	ffmpeg, whisper, model := tool("ffmpeg"), tool("whisper-cli"), whisperModel()
 	switch {
 	case ffmpeg == "":
-		return "", fmt.Errorf("ffmpeg missing (brew install ffmpeg)")
+		return "", "", fmt.Errorf("ffmpeg missing (brew install ffmpeg)")
 	case whisper == "":
-		return "", fmt.Errorf("whisper-cli missing (brew install whisper-cpp)")
+		return "", "", fmt.Errorf("whisper-cli missing (brew install whisper-cpp)")
 	case model == "":
-		return "", fmt.Errorf("no whisper model: put %s (%s) in %s", turboModel, turboURL, Dir())
+		return "", "", fmt.Errorf("no whisper model: put %s (%s) in %s", turboModel, turboURL, Dir())
 	}
 	wav, err := os.CreateTemp("", "cs-voice-*.wav")
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	wav.Close()
 	defer os.Remove(wav.Name())
 	if out, err := exec.CommandContext(ctx, ffmpeg, "-y", "-loglevel", "error", "-i", audio, "-ar", "16000", "-ac", "1", wav.Name()).CombinedOutput(); err != nil {
-		return "", fmt.Errorf("ffmpeg: %v %s", err, strings.TrimSpace(string(out)))
+		return "", "", fmt.Errorf("ffmpeg: %v %s", err, strings.TrimSpace(string(out)))
 	}
 	run := func(lang string) (string, error) {
 		out, err := exec.CommandContext(ctx, whisper, "-m", model, "-l", lang, "--prompt", whisperPrompt, "-nt", "-np", "-f", wav.Name()).Output()
@@ -200,7 +219,7 @@ func Transcribe(ctx context.Context, audio string) (string, error) {
 	}
 	text, err := run("auto")
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	// Hindi and Urdu sound the same: whisper sometimes writes a Hindi note
 	// in Urdu script. Our clients write Hindi, so ask again as Hindi.
@@ -210,20 +229,20 @@ func Transcribe(ctx context.Context, audio string) (string, error) {
 		}
 	}
 	if text == "" {
-		return "", fmt.Errorf("no speech heard")
+		return "", "", fmt.Errorf("no speech heard")
 	}
 	// Hindi: Sarvam's text (user's choice, paid); on any failure whisper's.
 	if mostlyDevanagari(text) && os.Getenv("CS_SARVAM") != "off" {
 		if key := sarvamKey(); key != "" {
 			if s, err := sarvamTranscribe(ctx, ffmpeg, wav.Name(), key); err == nil {
 				transcribeLog("whatsapp: Hindi voice note transcribed by Sarvam (%s of audio, paid)", wavLength(wav.Name()))
-				return s, nil
+				return s, text, nil
 			} else {
 				transcribeLog("whatsapp: Sarvam failed, kept whisper's text: %v", err)
 			}
 		}
 	}
-	return cleanTranscript(ctx, text), nil
+	return cleanTranscript(ctx, text), text, nil
 }
 
 // transcribeLog goes to activity.log when the runner set it (Runner.Log).
@@ -397,4 +416,39 @@ func VoiceSetup() string {
 		s += " · Sarvam off: no key (SARVAM_API_KEY or " + filepath.Join(Dir(), "sarvam-key") + ")"
 	}
 	return s
+}
+
+// audioKeep: how long voice-note audio stays on this Mac.
+const audioKeep = 3 * 24 * time.Hour
+
+// AudioFile is where a voice note's audio is kept ("" when it's gone).
+func AudioFile(id string) string {
+	f := filepath.Join(Dir(), "media", strings.NewReplacer("/", "_", ":", "_").Replace(id)+".ogg")
+	if _, err := os.Stat(f); err != nil {
+		return ""
+	}
+	return f
+}
+
+func cleanOldAudio() {
+	dir := filepath.Join(Dir(), "media")
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > audioKeep {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
+func setRecordRaw(chat, id, raw, audio string) {
+	msgMu.Lock()
+	defer msgMu.Unlock()
+	all := ReadMessages(chat)
+	for i := range all {
+		if all[i].ID == id {
+			all[i].RawText, all[i].Audio = raw, audio
+			_ = writeJSON(messagesFile(chat), all)
+			return
+		}
+	}
 }
