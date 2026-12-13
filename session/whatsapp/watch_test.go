@@ -239,3 +239,24 @@ func TestAdoptClosedTileForDraft(t *testing.T) {
 		t.Fatalf("adopted %q", got)
 	}
 }
+
+func TestGrants(t *testing.T) {
+	watchHome(t)
+	old := tileAlive
+	defer func() { tileAlive = old }()
+	tileAlive = func(tile string) bool { return tile != "gone" }
+	Allow("cc_blog", sagar, "Xlrate", 30*time.Hour) // capped at 12 h
+	if g, ok := Allowed("cc_blog", sagar); !ok || time.Until(g.Until) > grantMax {
+		t.Fatalf("grant %+v ok=%v", g, ok)
+	}
+	if _, ok := Allowed("cc_other", sagar); ok {
+		t.Fatal("another tile allowed")
+	}
+	Allow("gone", sagar, "Xlrate", time.Hour)
+	if n := len(Grants()); n != 1 {
+		t.Fatalf("closed tile's grant counted: %d", n)
+	}
+	if Disallow("cc_blog", "") != 1 || len(Grants()) != 0 {
+		t.Fatal("not disallowed")
+	}
+}
