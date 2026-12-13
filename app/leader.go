@@ -2,6 +2,7 @@ package app
 
 import (
 	"claude-squad/session"
+	"claude-squad/session/whatsapp"
 	"claude-squad/ui"
 	"fmt"
 	"github.com/charmbracelet/lipgloss"
@@ -29,7 +30,7 @@ func isLeaderKey(k string) bool { return k == leaderKey || k == leaderSpace }
 var commandKeys = []ui.Key{
 	{"C", "new Claude"}, {"T", "terminal"}, {"E", "new terminal"}, {"A", "add project"}, {"N", "issues"},
 	{"S", "source control"}, {"P", "push"}, {"Y", "copy"}, {"W", "close session"}, {"Z", "archive"}, {"U", "off PR + skip"}, {"X", "close tab"}, {"R", "hidden projects"},
-	{"G", "stop auto"},
+	{"G", "stop auto"}, {"B", "WhatsApp"},
 	{"!", "needs you"}, {"?", "help"}, {"Q", "quit"},
 }
 
@@ -40,6 +41,11 @@ func (m *home) commandKeysNow() []ui.Key {
 	for i, k := range keys {
 		if k[0] == "G" {
 			keys[i] = ui.Key{"G", m.autoKeyLabel()}
+		}
+		if k[0] == "B" {
+			if n := whatsapp.PendingDrafts(); n > 0 {
+				keys[i] = ui.Key{"B", fmt.Sprintf("WhatsApp (%d drafts)", n)}
+			}
 		}
 	}
 	return keys
@@ -100,6 +106,8 @@ func (m *home) handleLeader(msg tea.KeyMsg) tea.Cmd {
 		m.sourceControl.SetFocused(false)
 		m.tabbedWindow.ClearFileDiff()
 		return m.autoFocus()
+	case "b", "B":
+		return m.openWhatsApp()
 	case "q", "Q":
 		_, cmd := m.handleQuit()
 		return cmd
