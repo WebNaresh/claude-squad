@@ -55,6 +55,37 @@ func rcProofAsk(lines []string, i int) bool {
 	return false
 }
 
+// unsentImage reports whether line i is an image path standing on its own
+// line: a reply listing its proof shots as paths sent none (images go out
+// only through SendUserFile, which exists only while Remote Control is
+// on). #3894 (2026-12-13) wrote "Proof (image cards not available in this
+// session)" and three bare paths with "Your action: none", so the /rc ask
+// above never matched and the user typed /remote-control by hand. Claude
+// wraps a long path, so ".png" can sit alone on the next line.
+func unsentImage(lines []string, i int) bool {
+	// Reply text sits 2 columns in; tool output (an ls of shots) sits
+	// deeper under "⎿" and isn't a reply listing its proof.
+	if indent := len(lines[i]) - len(strings.TrimLeft(lines[i], " ")); indent > 2 {
+		return false
+	}
+	l := strings.Trim(strings.TrimSpace(lines[i]), "`")
+	if !strings.HasPrefix(l, "/") || strings.ContainsAny(l, " \t") {
+		return false
+	}
+	if i+1 < len(lines) {
+		if next := strings.Trim(strings.TrimSpace(lines[i+1]), "`"); next != "" && !strings.ContainsAny(next, " \t/") {
+			l += next
+		}
+	}
+	l = strings.ToLower(strings.TrimRight(l, ".,;:)"))
+	for _, ext := range []string{".png", ".jpg", ".jpeg", ".gif", ".webp"} {
+		if strings.HasSuffix(l, ext) {
+			return true
+		}
+	}
+	return false
+}
+
 // rcProofStep reads a tile's screen and says what the latest reply's
 // "/rc … send proof" ask still needs:
 //
@@ -92,7 +123,7 @@ func rcProofStep(screen string) string {
 			active = true
 			continue
 		}
-		if rcProofAsk(lines, i) {
+		if rcProofAsk(lines, i) || unsentImage(lines, i) {
 			switch {
 			case active:
 				return "proof"
@@ -147,7 +178,8 @@ func rcProofDue(step string, n int, at, now time.Time) bool {
 	return now.Sub(at) >= rcProofRetry
 }
 
-// sendProofAfterRC answers the "/rc … send proof" ask in idle tiles.
+// sendProofAfterRC answers the "/rc … send proof" ask, or a reply that
+// listed its proof shots as bare paths, in idle tiles.
 func sendProofAfterRC(sessions []*session.ExternalSession, done map[string]bool, now time.Time) {
 	for _, e := range sessions {
 		if e.Kind != session.KindTmux || e.Live == "" || e.Status == "busy" || e.Status == "waiting" {
