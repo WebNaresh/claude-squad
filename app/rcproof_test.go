@@ -50,6 +50,46 @@ func TestRCProofStep(t *testing.T) {
 	}
 }
 
+// The #3894 tile (2026-12-13): no /rc ask, the shots listed as bare paths,
+// the long one wrapped before ".png".
+const bareShotsScreen = `  Before: answer the cookie bar → popup gone for the day.
+  After: popup stays → Open task → task opens.
+
+  Proof (image cards not available in this session): before, then two after
+  shots.
+
+  /private/tmp/claude-501/s/832492825328/scratchpad/before.png
+
+  /private/tmp/claude-501/s/832492825328/scratchpad/popup-first-card-highlighted
+  .png
+
+  ✅ Session done: committed, proof posted, guide unchanged.
+
+  ⚠ Your action: none, safe to close this session.
+
+✻ Churned for 7m 11s · done 1:41 PM
+`
+
+func TestRCProofBareShots(t *testing.T) {
+	cases := []struct {
+		name, screen, want string
+	}{
+		{"bare shot paths", bareShotsScreen + rcInput, "rc"},
+		{"typed, not on yet", bareShotsScreen + "\n❯ /remote-control\n" + rcInput, "wait"},
+		{"on: send proof", bareShotsScreen + "\n❯ /remote-control\n\n  /remote-control is active · Continue here\n" + rcInput, "proof"},
+		{"user asked themselves", bareShotsScreen + "\n❯ /remote-control\n\n  /remote-control is active\n\n❯ rc done send proof\n\n⏺ Sending.\n" + rcInput, ""},
+		{"path inside a sentence", "⏺ Saved the shot to /tmp/x/before.png for later.\n\n  ⚠ Your action: none.\n" + rcInput, ""},
+		{"non-image path", "⏺ Steps are in\n  /private/tmp/claude-501/s/1/scratchpad/sarvam-key-setup.md\n" + rcInput, ""},
+		{"tool output listing shots", "⏺ Bash(ls /tmp/x/*.png)\n  ⎿  /tmp/x/before.png\n     /tmp/x/after.png\n" + rcInput, ""},
+		{"backticked path", "⏺ Proof:\n  `/tmp/x/after-highlighted.png`\n" + rcInput, "rc"},
+	}
+	for _, c := range cases {
+		if got := rcProofStep(c.screen); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
 func TestRCProofDue(t *testing.T) {
 	now := time.Now()
 	if !rcProofDue("rc", 0, time.Time{}, now) {
