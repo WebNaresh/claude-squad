@@ -1836,6 +1836,7 @@ func (m *home) switchProject(project string) tea.Cmd {
 	if project == "" {
 		return nil
 	}
+	typing := m.sessionFocus != ""
 	m.list.SetProject(project)
 	m.layoutLeft() // each project has its own servers list
 	if cached, ok := m.scCache[project]; ok {
@@ -1855,7 +1856,14 @@ func (m *home) switchProject(project string) tea.Cmd {
 		log.WarningLog.Printf("failed to save active project: %v", err)
 	}
 	// Redraw the grid for the new tab now (from cache), not on the next tick.
-	return tea.Batch(m.instanceChanged(), refresh, m.refreshGrid(), m.refreshDock())
+	// Typing carries over to the new tab's selected tile: dropping it sent the
+	// user's next letters to cs as shortcuts, and "o" opened a tile full
+	// screen (2026-12-13 13:46).
+	changed := m.instanceChanged
+	if typing {
+		changed = m.autoFocus
+	}
+	return tea.Batch(changed(), refresh, m.refreshGrid(), m.refreshDock())
 }
 
 // jumpToNeedsYou selects the next session waiting on the user, switching
