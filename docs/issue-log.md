@@ -631,3 +631,39 @@ Entry format: what the user saw → cause → fix → guard (test or log line) �
 - **Seen:** Remote Control failed when a chat started (`remoteControlAtStartup` is on, but it sometimes fails), so Claude couldn't send images and ended with "⚠ Your action: 1. Type /rc in this tile, then say "send proof"". The user had to do both by hand.
 - **Fix (`app/rcproof.go`, issue runner, every 15s):** an idle tile whose latest reply has that ask as a numbered step under "⚠ Your action:", with an empty input box: cs types `/remote-control`; once "/remote-control is active" is on screen it types `send proof`. Not connected after 90s → typed again, at most 3 times (kept on the tmux session, `@cs_rc_proof`, so a restart doesn't repeat it), then logged as given up. Anything sent after the ask (the user's own message) stops it. The ask quoted in prose (outside the action list) is ignored, so a chat explaining it isn't set off.
 - **Guard:** `TestRCProofStep` (the #1311 screen), `TestRCProofDue`. Live check: a fake tile with the ask received `/remote-control`, then `send proof`, then nothing more.
+
+## Sending a WhatsApp message took a session minutes in Chrome (2026-12-12)
+
+- **Asked:** every message meant opening WhatsApp Web, searching the contact, typing line by line and checking the send. The user wanted to scan a QR in cs once and have cs send directly.
+- **Built:** Ctrl+Space B (`app/whatsapppanel.go`) shows the QR; the issue runner links and keeps the connection (`session/whatsapp`); sessions run `cs whatsapp send --to … --text …` (`whatsappcmd.go`). Next steps (drafts, auto-replies): `docs/fork-requirements.md` → WhatsApp.
+- **Guards:** a name matching several chats is refused, never guessed; a message not picked up in 30s is taken back, so it can't go out later unseen; one message per 3s at most; closing the QR window unscanned stops the pairing. `TestResolve`, `TestFindChatsExactFirst`. Live: WhatsApp returned a real QR in 2s (temporary folder, nothing linked).
+
+## WhatsApp linked, but a session still couldn't read a reply (2026-12-12)
+
+- **Seen:** after scanning, the blog-tracker session ran `cs whatsapp` to check whether Siddhi replied; it could only send, and `cs whatsapp chats 70307` (part of her number) found nothing.
+- **Cause:** slice 1 built sending only; nothing kept incoming messages, and chat search matched names only.
+- **Fix:** the runner stores the last 200 text messages per chat (live, plus WhatsApp's history at linking) in `~/.claude-squad/whatsapp/messages/`; `cs whatsapp read <chat>` prints them; search matches part of a number. Direct chats that WhatsApp addresses by a private "lid" id are stored under the phone number when WhatsApp gives it, so a number finds them.
+- **Not covered:** messages from before the runner had this build (23:42) need a re-link to come back. Guard: `TestDraftFlow`, `TestResolve`.
+
+## Group messages showed a number instead of who sent them (2026-12-13)
+
+- **Seen:** after a re-link, `cs whatsapp read "PracticeStacks Marketing"` listed senders as `+135540645081092`, so a session couldn't tell whether Siddhi had replied.
+- **Cause:** in groups WhatsApp names senders by a private "lid" id, and history messages carry no push name. The stored sender was that raw id.
+- **Fix:** the runner keeps `~/.claude-squad/whatsapp/names.json` (id → name) from saved contacts (under both phone number and lid), history push names and live messages; `cs whatsapp read` shows the name. Old stored messages get names too, since it's applied when reading. Guard: `TestDisplayFromNames`.
+- **Not covered:** the history from the 08:32 re-link stopped at 1–2 Nov (5 chunks), and Siddhi's 12 Dec message in the group never arrived, so "nothing stored" must never be read as "no reply" (skill says so).
+
+## Every `cs` command restarted the issue runner, cutting WhatsApp's history short (2026-12-13)
+
+- **Seen:** while WhatsApp was sending history after a re-link, the runner restarted every 20–30s ("daemon: newer build installed, restarting"); the stored history stopped at 1–2 Nov.
+- **Cause:** `~/.local/bin/cs` rebuilt and replaced `cs-fork` on every launch, including `cs whatsapp read` and other one-shot commands. A new file (new mtime) makes every running cs and the runner restart, dropping the WhatsApp connection mid-sync.
+- **Fix:** the launcher and `app/selfupdate.go` hash the unsigned build and install it only when it differs from `cs-fork.sum`.
+- **Tried, doesn't work:** asking the phone for a chat's newest messages (on-demand history) needs a real message id as the anchor; a made-up or empty id gets no answer. A real old id answers in 2s, but only with older messages. The history log line now shows sync type, chunk and newest date.
+
+## A session couldn't hear a voice note (2026-12-13)
+
+- **Seen:** Rajan sent a 1:06 voice note; `cs whatsapp read` showed his texts up to 10:33 and nothing after, and the session asked the user to download it.
+- **Cause:** cs stored text messages only; voice notes, photos, videos and documents were dropped without a trace.
+- **Fix:** every non-text message is stored as a line (`[photo] caption`, `[document GST.pdf]`). Voice notes from the last 7 days are downloaded by the runner and transcribed on this Mac (ffmpeg + `whisper-cli`, multilingual `ggml-small.bin`, language detected per note; one at a time; audio deleted after). `cs whatsapp transcribe <file>` does the same for a downloaded note. Guard: `TestMediaText`.
+- **Not covered:** a note that arrived before this build isn't stored and can't be fetched again (see on-demand history above); download it and use `transcribe`. Hindi comes out in Devanagari.
+- **Came back as wrong words (2026-12-13):** `ggml-small.bin` got Hindi badly wrong ("ख्लाएँईदेदा" for "client data de deta") and looped on an 88s video ("बिसिस्टम अपने" repeated). **Fix:** `whisperModel` now prefers `ggml-large-v3-turbo-q5_0.bin` (574 MB, in `~/.claude-squad/whatsapp/`; small is the fallback) and whisper gets a Hinglish `--prompt` so English words stay in English ("client data", "confirm", "point discussion"). Language stays `auto`: pure English notes come out in English. 1-3s per short note, 8s for 88s on M4 Pro. Model URL is in the "no whisper model" error.
+- **Came back as wrong words (2026-12-13, Rajan's 1:23 English note):** turbo heard "task" as "tax" 6 times ("my tax is showing to them") and Sarvam got it right. **Fix:** the whisper hint now names CA-firm words (task assign, compliance, GST return, ITR filing, TDS…; fixed "IT archiving" → "ITR filing"), and `cleanTranscript` sends the text to the local Ollama model (`qwen2.5:7b`, same pick as the draft check) to fix misheard words: 5 of 6 "tax" → "task" on Rajan's note. Kept only if `acceptCleanup` sees the same transcript (length ±20%, 70% same words), else whisper's text. Mostly-Devanagari notes skip it: qwen broke "बंद" → "बनदर". No model, Ollama down or `CS_TRANSCRIPT_CLEANUP=off` → whisper's text. Guard: `TestAcceptCleanup`, `TestMostlyDevanagari`.
