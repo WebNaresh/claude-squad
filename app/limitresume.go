@@ -365,6 +365,7 @@ func resumeAfterLimit(sessions []*session.ExternalSession, done map[string]bool,
 			}
 			rcTries[e.Name] = rcTry{at: now, n: rcTries[e.Name].n + 1}
 			_ = session.PressKeys(e.Live, "/remote-control")
+			markRCTyped(e.Live, now) // a retry after it reconnected opens a menu: rcproof.go closes it
 			// The claude.ai connectors (Glitchgrab: /stage's screenshot
 			// upload) stay signed in to the old account until reloaded.
 			time.Sleep(1500 * time.Millisecond) // let each local command finish first
