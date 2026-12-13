@@ -115,3 +115,58 @@ func TestReplyNoteHasNoName(t *testing.T) {
 		t.Fatal("unsafe id accepted")
 	}
 }
+
+// The user answers from the phone while the tile drafts: the tile is told
+// to drop it, and a send of the old draft is refused.
+func TestUserRepliedByHand(t *testing.T) {
+	watchHome(t)
+	watchSent("cc_ps", "/r", sagar, "Rajan", nil)
+	now := time.Now()
+	storeMessages(sagar, Record{ID: "q", At: now.Add(time.Second), From: "Rajan", Text: "Which AI?"})
+	var notes []string
+	old := typeInto
+	defer func() { typeInto = old }()
+	typeInto = func(_, text string) error { notes = append(notes, text); return nil }
+	r := &Runner{Log: func(string, ...any) {}}
+	r.deliverReplies(sagar) // tile alerted, drafting
+	MarkSeen("cc_ps", sagar)
+	mine := Record{ID: "m", At: now.Add(2 * time.Second), From: "me", FromMe: true, Text: "i builded one for me sir"}
+	storeMessages(sagar, mine)
+	if n := len(Unseen("cc_ps", sagar)); n != 1 {
+		t.Fatalf("own phone reply not unseen: %d", n)
+	}
+	r.userReplied(sagar, ReadWatches()[sagar], mine.At)
+	if len(notes) != 2 || !strings.Contains(notes[1], "replied") || !strings.Contains(notes[1], "Drop any draft") {
+		t.Fatalf("notes = %q", notes)
+	}
+	// A message sent through cs is not "the user replied".
+	storeMessages(sagar, Record{ID: "c", At: now.Add(3 * time.Second), From: "me", FromMe: true, Text: "x", ByCS: true})
+	if !sentByCS(sagar, "c") || sentByCS(sagar, "m") {
+		t.Fatal("ByCS mixed up")
+	}
+}
+
+func TestDropDraftsAnsweredByUser(t *testing.T) {
+	watchHome(t)
+	addDraft(Draft{ID: "d1", JID: sagar, State: "ready", Reply: "x"})
+	addDraft(Draft{ID: "d2", JID: "919000000000@s.whatsapp.net", State: "ready"})
+	if n := dropDraftsAnsweredByUser(sagar, nil); n != 1 {
+		t.Fatalf("dropped %d", n)
+	}
+	for _, d := range ReadDrafts() {
+		if (d.ID == "d1") != (d.State == "dropped") {
+			t.Fatalf("draft %s state %s", d.ID, d.State)
+		}
+	}
+}
+
+func TestWatchChatGroupAll(t *testing.T) {
+	watchHome(t)
+	g := "120363000000000002@g.us"
+	storeMessages(g, Record{ID: "old", At: time.Now().Add(-time.Minute), From: "Siddhi", Text: "before"})
+	WatchChat("cc_blog", "/r", g, "PracticeStacks Marketing")
+	w := ReadWatches()[g]
+	if !w.All || w.Tile != "cc_blog" || len(Unseen("cc_blog", g)) != 0 {
+		t.Fatalf("watch = %+v", w)
+	}
+}
