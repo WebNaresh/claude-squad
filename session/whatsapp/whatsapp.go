@@ -70,8 +70,14 @@ type Outgoing struct {
 	Text string `json:"text"`
 	// Tile and Dir: the Claude session that sent it, so replies go back
 	// there (watch.go). Empty for sends from the cs window.
-	Tile string `json:"tile,omitempty"`
-	Dir  string `json:"dir,omitempty"`
+	Tile    string `json:"tile,omitempty"`
+	Dir     string `json:"dir,omitempty"`
+	Session string `json:"session,omitempty"` // Claude session id, for the sent log
+	// Action: "" (a message), "edit" or "delete" (of TargetID), "file" (File,
+	// with Text as caption). actions.go.
+	Action   string `json:"action,omitempty"`
+	TargetID string `json:"target_id,omitempty"`
+	File     string `json:"file,omitempty"`
 	// React: an emoji reaction to message ReactID (sent by ReactSender)
 	// instead of a text message.
 	React       string `json:"react,omitempty"`
@@ -243,7 +249,7 @@ func Queue(to, text string, wait time.Duration) (Result, error) {
 		return Result{}, fmt.Errorf("empty message")
 	}
 	dir, _ := os.Getwd()
-	return queue(Outgoing{To: to, Text: text, Tile: CurrentTile(), Dir: dir}, wait)
+	return queue(Outgoing{To: to, Text: text, Tile: CurrentTile(), Dir: dir, Session: os.Getenv("CLAUDE_CODE_SESSION_ID")}, wait)
 }
 
 // QueueReaction reacts to one message (id, sent by sender) in chat to.
@@ -253,7 +259,9 @@ func QueueReaction(to, id, sender, name, emoji string, wait time.Duration) (Resu
 	} else if !ReactionAllowed(emoji) {
 		return Result{}, fmt.Errorf("reaction %q not allowed: use one of %s (never ❤️: people misread it)", emoji, strings.Join(allowedReactions, " "))
 	}
-	return queue(Outgoing{To: to, React: emoji, ReactID: id, ReactSender: sender, ReactName: name}, wait)
+	dir, _ := os.Getwd()
+	return queue(Outgoing{To: to, React: emoji, ReactID: id, ReactSender: sender, ReactName: name,
+		Tile: CurrentTile(), Dir: dir, Session: os.Getenv("CLAUDE_CODE_SESSION_ID")}, wait)
 }
 
 // allowedReactions: what the user is fine sending (2026-12-13): a thumb, folded
@@ -482,6 +490,13 @@ func (r *Runner) onEvent(evt any) {
 		cli, pairing := r.client, r.pairing
 		r.mu.Unlock()
 		if cli != nil && !pairing {
+			if !e.Info.IsFromMe && !e.Info.Timestamp.Before(r.connectedAt) {
+				// A reply in a chat no tile follows: back to the tile that
+				// last wrote there, if it's still open (sentlog.go).
+				if t := adoptFromLog(chatKey(cli, e.Info).String()); t != "" {
+					r.Log("whatsapp: a reply came in a chat tile %s wrote to earlier; it follows it again", t)
+				}
+			}
 			if key, ok := r.recordMessage(cli, e); ok {
 				r.onReply(cli, e, key.String())
 				if e.Info.IsFromMe && !e.Info.Timestamp.Before(r.connectedAt) && !sentByCS(key.String(), e.Info.ID) {
@@ -579,6 +594,29 @@ func (r *Runner) sendQueued(ctx context.Context, cli *whatsmeow.Client) {
 			continue
 		}
 		sctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		if m.Action != "" {
+			if m.Action == "file" {
+				cancel()
+				sctx, cancel = context.WithTimeout(ctx, 2*time.Minute) // uploads take longer
+			}
+			line, id, err := r.sendAction(sctx, cli, jid, m)
+			cancel()
+			sentAt = time.Now()
+			if err != nil {
+				_ = writeJSON(res, Result{Error: err.Error(), Chat: name})
+				r.Log("whatsapp: %s failed", m.Action)
+				continue
+			}
+			key := jid.ToNonAD().String()
+			if id != "" {
+				storeMessages(key, Record{ID: id, At: time.Now(), From: "me", FromMe: true, Text: line, ByCS: true, Tile: m.Tile})
+				watchSent(m.Tile, m.Dir, key, name, nil)
+			}
+			logSent(SentEntry{At: time.Now(), Chat: key, Name: name, Kind: m.Action, Text: m.Text + map[bool]string{true: " " + filepath.Base(m.File), false: ""}[m.File != ""], Tile: m.Tile, Session: m.Session, Dir: m.Dir})
+			_ = writeJSON(res, Result{OK: true, Chat: name})
+			r.Log("whatsapp: %s done", m.Action)
+			continue
+		}
 		if m.ReactID != "" {
 			sender := r.senderOf(sctx, cli, jid, m.ReactSender, m.ReactName)
 			if sender.IsEmpty() {
@@ -596,6 +634,7 @@ func (r *Runner) sendQueued(ctx context.Context, cli *whatsmeow.Client) {
 			}
 			_ = writeJSON(res, Result{OK: true, Chat: name})
 			r.Log("whatsapp: reacted %s", m.React)
+			logSent(SentEntry{At: time.Now(), Chat: jid.ToNonAD().String(), Name: name, Kind: "reaction", Text: m.React, Tile: m.Tile, Session: m.Session, Dir: m.Dir})
 			continue
 		}
 		msg := &waE2E.Message{Conversation: proto.String(m.Text)}
@@ -640,6 +679,11 @@ func (r *Runner) sendQueued(ctx context.Context, cli *whatsmeow.Client) {
 		}
 		storeMessages(jid.ToNonAD().String(), Record{ID: resp.ID, At: time.Now(), From: "me", FromMe: true, Text: m.Text, ByCS: true, Tile: m.Tile})
 		watchSent(m.Tile, m.Dir, jid.ToNonAD().String(), name, taggedIDs)
+		kind := "message"
+		if m.ReplyID != "" {
+			kind = "reply"
+		}
+		logSent(SentEntry{At: time.Now(), Chat: jid.ToNonAD().String(), Name: name, Kind: kind, Text: m.Text, Tile: m.Tile, Session: m.Session, Dir: m.Dir})
 		_ = writeJSON(res, Result{OK: true, Chat: name, Mentioned: tagged})
 		r.Log("whatsapp: sent a message (%d chars)", len([]rune(m.Text)))
 	}
@@ -671,7 +715,7 @@ func QueueReply(to, text string, quote Record, wait time.Duration) (Result, erro
 		return Result{}, fmt.Errorf("empty message")
 	}
 	dir, _ := os.Getwd()
-	return queue(Outgoing{To: to, Text: text, Tile: CurrentTile(), Dir: dir,
+	return queue(Outgoing{To: to, Text: text, Tile: CurrentTile(), Dir: dir, Session: os.Getenv("CLAUDE_CODE_SESSION_ID"),
 		ReplyID: quote.ID, ReplySender: quote.Sender, ReplyName: quote.From, ReplyText: quoteText(quote.Text)}, wait)
 }
 
