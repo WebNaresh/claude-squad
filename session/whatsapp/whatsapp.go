@@ -75,6 +75,8 @@ type Result struct {
 	Chat    string   `json:"chat,omitempty"`
 	Error   string   `json:"error,omitempty"`
 	Matches []string `json:"matches,omitempty"`
+	// Mentioned: group members tagged with a real @mention.
+	Mentioned []string `json:"mentioned,omitempty"`
 }
 
 func writeJSON(path string, v any) error {
@@ -525,7 +527,18 @@ func (r *Runner) sendQueued(ctx context.Context, cli *whatsmeow.Client) {
 			continue
 		}
 		sctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		resp, err := cli.SendMessage(sctx, jid, &waE2E.Message{Conversation: proto.String(m.Text)})
+		msg := &waE2E.Message{Conversation: proto.String(m.Text)}
+		var tagged []string
+		if jid.Server == types.GroupServer && strings.Contains(m.Text, "@") {
+			if text, ids, names := mentionText(m.Text, groupMembers(sctx, cli, jid)); len(ids) > 0 {
+				msg = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+					Text:        proto.String(text),
+					ContextInfo: &waE2E.ContextInfo{MentionedJID: ids},
+				}}
+				tagged = names
+			}
+		}
+		resp, err := cli.SendMessage(sctx, jid, msg)
 		cancel()
 		sentAt = time.Now()
 		if err != nil {
@@ -534,7 +547,7 @@ func (r *Runner) sendQueued(ctx context.Context, cli *whatsmeow.Client) {
 			continue
 		}
 		storeMessages(jid.ToNonAD().String(), Record{ID: resp.ID, At: time.Now(), From: "me", FromMe: true, Text: m.Text})
-		_ = writeJSON(res, Result{OK: true, Chat: name})
+		_ = writeJSON(res, Result{OK: true, Chat: name, Mentioned: tagged})
 		r.Log("whatsapp: sent a message (%d chars)", len([]rune(m.Text)))
 	}
 }
