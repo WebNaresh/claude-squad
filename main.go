@@ -122,8 +122,9 @@ var (
 
 	accountCmd = &cobra.Command{
 		Use:   "account",
-		Short: "Save Claude logins and switch between them (add|list|use|remove|chrome|reload)",
+		Short: "Save Claude logins and switch between them (add|list|use|remove|primary|chrome|reload)",
 		Long: "add <name>: save the login Claude is signed in to now.\n" +
+			"primary <name|none>: the account used first; after it hits its limit and cs moves on, cs moves back when it resets.\n" +
 			"list: saved logins and which is active.\n" +
 			"remove <name>: forget a saved login (the active one is unchanged).\n" +
 			"use <name>: switch to a saved login. When a limit is hit cs does this by itself.",
@@ -145,6 +146,7 @@ var (
 					return err
 				}
 				cur := session.CurrentAccountUUID()
+				prim, _ := session.PrimaryAccount()
 				for _, a := range all {
 					mark := " "
 					if a.AccountUUID == cur {
@@ -153,6 +155,9 @@ var (
 					lim := ""
 					if a.LimitedUntil.After(time.Now()) {
 						lim = "  limited until " + a.LimitedUntil.Format("15:04")
+					}
+					if prim != nil && prim.Name == a.Name {
+						lim += "  (primary: used first)"
 					}
 					fmt.Printf("%s %s  %s%s\n", mark, a.Name, a.Email, lim)
 				}
@@ -199,8 +204,25 @@ var (
 					fmt.Println("chrome extension:", session.ResetChromeExtension(acc.Email))
 					session.MarkChromeAccount(acc.AccountUUID)
 				}
+			case "primary":
+				if len(args) == 1 {
+					if p, ok := session.PrimaryAccount(); ok {
+						fmt.Println("primary:", p.Name, p.Email)
+					} else {
+						fmt.Println("no primary account (cs account primary <name>)")
+					}
+					return nil
+				}
+				name := args[1]
+				if name == "none" {
+					name = ""
+				}
+				if err := session.SetPrimaryAccount(name); err != nil {
+					return err
+				}
+				fmt.Println("primary account:", args[1], "(used first; cs moves back to it when its limit resets)")
 			default:
-				return fmt.Errorf("unknown: %s (add|list|use|remove|chrome|reload)", args[0])
+				return fmt.Errorf("unknown: %s (add|list|use|remove|primary|chrome|reload)", args[0])
 			}
 			return nil
 		},
