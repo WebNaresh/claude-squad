@@ -444,6 +444,11 @@ func (r *Runner) onEvent(evt any) {
 		if cli != nil && !pairing {
 			if key, ok := r.recordMessage(cli, e); ok {
 				r.onReply(cli, e, key.String())
+				if e.Info.IsFromMe && !e.Info.Timestamp.Before(r.connectedAt) && !sentByCS(key.String(), e.Info.ID) {
+					if n := dropDraftsAnsweredByUser(key.String(), cli); n > 0 {
+						r.Log("whatsapp: you replied yourself, dropped %d draft(s) in the WhatsApp window", n)
+					}
+				}
 			}
 			r.onMessage(cli, e)
 		}
@@ -558,7 +563,7 @@ func (r *Runner) sendQueued(ctx context.Context, cli *whatsmeow.Client) {
 			r.Log("whatsapp: send failed")
 			continue
 		}
-		storeMessages(jid.ToNonAD().String(), Record{ID: resp.ID, At: time.Now(), From: "me", FromMe: true, Text: m.Text})
+		storeMessages(jid.ToNonAD().String(), Record{ID: resp.ID, At: time.Now(), From: "me", FromMe: true, Text: m.Text, ByCS: true})
 		watchSent(m.Tile, m.Dir, jid.ToNonAD().String(), name, taggedIDs)
 		_ = writeJSON(res, Result{OK: true, Chat: name, Mentioned: tagged})
 		r.Log("whatsapp: sent a message (%d chars)", len([]rune(m.Text)))
