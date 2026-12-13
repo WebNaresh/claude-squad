@@ -631,6 +631,7 @@ Entry format: what the user saw → cause → fix → guard (test or log line) �
 - **Seen:** Remote Control failed when a chat started (`remoteControlAtStartup` is on, but it sometimes fails), so Claude couldn't send images and ended with "⚠ Your action: 1. Type /rc in this tile, then say "send proof"". The user had to do both by hand.
 - **Fix (`app/rcproof.go`, issue runner, every 15s):** an idle tile whose latest reply has that ask as a numbered step under "⚠ Your action:", with an empty input box: cs types `/remote-control`; once "/remote-control is active" is on screen it types `send proof`. Not connected after 90s → typed again, at most 3 times (kept on the tmux session, `@cs_rc_proof`, so a restart doesn't repeat it), then logged as given up. Anything sent after the ask (the user's own message) stops it. The ask quoted in prose (outside the action list) is ignored, so a chat explaining it isn't set off.
 - **Guard:** `TestRCProofStep` (the #1311 screen), `TestRCProofDue`. Live check: a fake tile with the ask received `/remote-control`, then `send proof`, then nothing more.
+- **Came back (2026-12-13, #3894): the user typed /remote-control and "rc done send proof" by hand.** The reply never asked for /rc: it wrote "Proof (image cards not available in this session)", listed the shots as bare paths (one wrapped before ".png") and said "Your action: none", so the ask match missed. Now an image path standing on its own line in the latest reply counts as the same ask (`unsentImage`): cs types `/remote-control`, then `send proof`. A path inside a sentence, or a non-image path, doesn't. Guard: `TestRCProofBareShots` (the #3894 screen).
 
 ## Sending a WhatsApp message took a session minutes in Chrome (2026-12-12)
 
@@ -716,3 +717,8 @@ Entry format: what the user saw → cause → fix → guard (test or log line) �
 - **Cause:** at 13:46:41 the project tab switched to practice-stack (no click or key logged for it). `switchProject` kept only `instanceChanged`, which turns typing off when the selection moves ("typing off: selection moved"). The next letters (13:46:53) went to cs as shortcuts; `o` opens the selected tile full screen (`list.Attach`, Ctrl+Q back), and its help screen shows only the first time ever.
 - **Fix:** a tab switch while typing gives the keyboard to the new tab's selected tile (`autoFocus`), as a click does. Full screen now shows "Ctrl+Q: back to cs" in yellow in tmux's bottom bar (`ExternalSession.Attach`).
 - **Not known:** what switched the tab at 13:46:41 (right after a 32 s space hold for voice in cc_claude-squad). If it repeats, `grep "project ->" activity.log` and look at the lines just above it.
+
+## A customer could tell WhatsApp replies were AI (2026-12-13)
+
+- **Seen:** CS Adv Rajan Kumar asked "Ye reply which software se de rhe" after paragraph-long, polished replies (13 Dec 11:07, 13:31, 13:32, 13:43).
+- **Fix:** the shared doc (`~/.claude/docs/whatsapp-message.md`, "Sound like the developer") and the whatsapp skill now describe the developer's own style, read from his typed messages in several customer chats: one short lowercase line of 3–8 words, split into 2–3 messages, the customer's language, "sir", no bullets/quoted setting names/explanations, offer more as a question. The WhatsApp-window draft prompt (`writeReply`) asks for the same.
