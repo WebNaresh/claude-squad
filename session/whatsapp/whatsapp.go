@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -71,6 +72,18 @@ type Outgoing struct {
 	// there (watch.go). Empty for sends from the cs window.
 	Tile string `json:"tile,omitempty"`
 	Dir  string `json:"dir,omitempty"`
+	// React: an emoji reaction to message ReactID (sent by ReactSender)
+	// instead of a text message.
+	React       string `json:"react,omitempty"`
+	ReactID     string `json:"react_id,omitempty"`
+	ReactSender string `json:"react_sender,omitempty"`
+	ReactName   string `json:"react_name,omitempty"` // sender's name, when the id wasn't stored
+	// Reply*: quote this message (WhatsApp's Reply), so the answer sits under
+	// the exact message it answers.
+	ReplyID     string `json:"reply_id,omitempty"`
+	ReplySender string `json:"reply_sender,omitempty"`
+	ReplyName   string `json:"reply_name,omitempty"`
+	ReplyText   string `json:"reply_text,omitempty"`
 }
 
 // Result is written next to an Outgoing once the runner handled it.
@@ -229,6 +242,34 @@ func Queue(to, text string, wait time.Duration) (Result, error) {
 	if strings.TrimSpace(text) == "" {
 		return Result{}, fmt.Errorf("empty message")
 	}
+	dir, _ := os.Getwd()
+	return queue(Outgoing{To: to, Text: text, Tile: CurrentTile(), Dir: dir}, wait)
+}
+
+// QueueReaction reacts to one message (id, sent by sender) in chat to.
+func QueueReaction(to, id, sender, name, emoji string, wait time.Duration) (Result, error) {
+	if emoji == "none" {
+		emoji = "" // WhatsApp removes the reaction
+	} else if !ReactionAllowed(emoji) {
+		return Result{}, fmt.Errorf("reaction %q not allowed: use one of %s (never ❤️: people misread it)", emoji, strings.Join(allowedReactions, " "))
+	}
+	return queue(Outgoing{To: to, React: emoji, ReactID: id, ReactSender: sender, ReactName: name}, wait)
+}
+
+// allowedReactions: what the user is fine sending (2026-12-13): a thumb, folded
+// hands, celebration, clap, done. Never a heart or a face: customers misread them.
+var allowedReactions = []string{"👍", "🙏", "🎉", "👏", "✅"}
+
+func ReactionAllowed(e string) bool {
+	for _, a := range allowedReactions {
+		if e == a {
+			return true
+		}
+	}
+	return false
+}
+
+func queue(o Outgoing, wait time.Duration) (Result, error) {
 	if st := ReadStatus(); st.State != "linked" {
 		return Result{}, fmt.Errorf("WhatsApp is not linked to cs (%s): press Ctrl+Space then B in cs and scan the QR", st.State)
 	}
@@ -237,8 +278,7 @@ func Queue(to, text string, wait time.Duration) (Result, error) {
 		return Result{}, err
 	}
 	id := fmt.Sprintf("%d", time.Now().UnixNano())
-	dir, _ := os.Getwd()
-	if err := writeJSON(filepath.Join(out, id+".json"), Outgoing{To: to, Text: text, Tile: CurrentTile(), Dir: dir}); err != nil {
+	if err := writeJSON(filepath.Join(out, id+".json"), o); err != nil {
 		return Result{}, err
 	}
 	done := filepath.Join(out, id+".result")
@@ -539,6 +579,25 @@ func (r *Runner) sendQueued(ctx context.Context, cli *whatsmeow.Client) {
 			continue
 		}
 		sctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		if m.ReactID != "" {
+			sender := r.senderOf(sctx, cli, jid, m.ReactSender, m.ReactName)
+			if sender.IsEmpty() {
+				cancel()
+				_ = writeJSON(res, Result{Error: "don't know who sent that message; react on the phone", Chat: name})
+				continue
+			}
+			_, err := cli.SendMessage(sctx, jid, cli.BuildReaction(jid, sender, m.ReactID, m.React))
+			cancel()
+			sentAt = time.Now()
+			if err != nil {
+				_ = writeJSON(res, Result{Error: err.Error(), Chat: name})
+				r.Log("whatsapp: reaction failed")
+				continue
+			}
+			_ = writeJSON(res, Result{OK: true, Chat: name})
+			r.Log("whatsapp: reacted %s", m.React)
+			continue
+		}
 		msg := &waE2E.Message{Conversation: proto.String(m.Text)}
 		var tagged, taggedIDs []string
 		if jid.Server == types.GroupServer && strings.Contains(m.Text, "@") {
@@ -555,6 +614,22 @@ func (r *Runner) sendQueued(ctx context.Context, cli *whatsmeow.Client) {
 				}
 			}
 		}
+		if m.ReplyID != "" {
+			sender := r.senderOf(sctx, cli, jid, m.ReplySender, m.ReplyName)
+			ext := msg.GetExtendedTextMessage()
+			if ext == nil {
+				ext = &waE2E.ExtendedTextMessage{Text: proto.String(m.Text)}
+			}
+			if ext.ContextInfo == nil {
+				ext.ContextInfo = &waE2E.ContextInfo{}
+			}
+			ext.ContextInfo.StanzaID = proto.String(m.ReplyID)
+			ext.ContextInfo.QuotedMessage = &waE2E.Message{Conversation: proto.String(m.ReplyText)}
+			if !sender.IsEmpty() {
+				ext.ContextInfo.Participant = proto.String(sender.String())
+			}
+			msg = &waE2E.Message{ExtendedTextMessage: ext}
+		}
 		resp, err := cli.SendMessage(sctx, jid, msg)
 		cancel()
 		sentAt = time.Now()
@@ -563,9 +638,45 @@ func (r *Runner) sendQueued(ctx context.Context, cli *whatsmeow.Client) {
 			r.Log("whatsapp: send failed")
 			continue
 		}
-		storeMessages(jid.ToNonAD().String(), Record{ID: resp.ID, At: time.Now(), From: "me", FromMe: true, Text: m.Text, ByCS: true})
+		storeMessages(jid.ToNonAD().String(), Record{ID: resp.ID, At: time.Now(), From: "me", FromMe: true, Text: m.Text, ByCS: true, Tile: m.Tile})
 		watchSent(m.Tile, m.Dir, jid.ToNonAD().String(), name, taggedIDs)
 		_ = writeJSON(res, Result{OK: true, Chat: name, Mentioned: tagged})
 		r.Log("whatsapp: sent a message (%d chars)", len([]rune(m.Text)))
 	}
 }
+
+// senderOf: the JID of who sent a stored message: its saved id, or in a group
+// (messages stored before senders were kept) the member with that name; in a
+// direct chat the other person.
+func (r *Runner) senderOf(ctx context.Context, cli *whatsmeow.Client, chat types.JID, saved, name string) types.JID {
+	if j, err := types.ParseJID(saved); saved != "" && err == nil {
+		return j
+	}
+	if chat.Server != types.GroupServer {
+		return chat
+	}
+	for _, mem := range groupMembers(ctx, cli, chat) {
+		for _, n := range mem.names {
+			if strings.EqualFold(n, name) {
+				return mem.jid
+			}
+		}
+	}
+	return types.JID{}
+}
+
+// QueueReply sends text quoting one stored message (WhatsApp's Reply).
+func QueueReply(to, text string, quote Record, wait time.Duration) (Result, error) {
+	if strings.TrimSpace(text) == "" {
+		return Result{}, fmt.Errorf("empty message")
+	}
+	dir, _ := os.Getwd()
+	return queue(Outgoing{To: to, Text: text, Tile: CurrentTile(), Dir: dir,
+		ReplyID: quote.ID, ReplySender: quote.Sender, ReplyName: quote.From, ReplyText: quoteText(quote.Text)}, wait)
+}
+
+var localNote = regexp.MustCompile(` \((file: [^)]*|transcribing…|not transcribed[^)]*)\)`)
+
+// quoteText is a stored line as it may go back to WhatsApp inside a quote:
+// cs's own notes (a saved photo's local path, "(transcribing…)") stay here.
+func quoteText(s string) string { return strings.TrimSpace(localNote.ReplaceAllString(s, "")) }
