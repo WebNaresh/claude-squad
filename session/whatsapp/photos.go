@@ -56,5 +56,3 @@ func cleanOldPhotos() {
 		}
 	}
 }
-
-func watched(chat string) bool { _, ok := ReadWatches()[chat]; return ok }
