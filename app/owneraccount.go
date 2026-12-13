@@ -36,7 +36,9 @@ func ownerDialogKeys(screen string) ([]string, string) {
 			continue
 		}
 		seen++
-		if strings.HasPrefix(l, "Enter to confirm") {
+		// "Enter to confirm · Esc to cancel", or since Dec 2026 "enter to
+		// confirm · n to exit": the casing changed and cs stopped answering.
+		if strings.HasPrefix(strings.ToLower(l), "enter to confirm") {
 			end = i
 			break
 		}
@@ -121,6 +123,35 @@ func ownerDialogKeys(screen string) ([]string, string) {
 	}
 	return append(keys, "Enter"), opts[want]
 }
+
+// unknownLogged: when an unreadable account question was last logged per tile.
+var unknownLogged = map[string]time.Time{}
+
+// ownerQuestionOpen: the account question's title is on screen with options
+// below it (not just the "…so nothing was sent" notice).
+func ownerQuestionOpen(screen string) bool {
+	for _, l := range strings.Split(screen, "\n") {
+		if strings.TrimSpace(l) == ownerDialogHead {
+			return true
+		}
+	}
+	return false
+}
+
+// questionShape: the question's last few lines with emails masked, for the
+// log (activity.log stays free of personal data).
+func questionShape(screen string) string {
+	lines := strings.Split(strings.TrimRight(screen, "\n"), "\n")
+	var out []string
+	for i := len(lines) - 1; i >= 0 && len(out) < 8; i-- {
+		if l := strings.TrimSpace(lines[i]); l != "" {
+			out = append([]string{emailRe.ReplaceAllString(l, "<email>")}, out...)
+		}
+	}
+	return strings.Join(out, " | ")
+}
+
+var emailRe = regexp.MustCompile(`[\w.+-]+@[\w.-]+`)
 
 // answeredOwner: when each tile's question was last answered, so one
 // question isn't answered twice while Claude redraws.
@@ -268,6 +299,15 @@ func answerOwnerDialogs(now time.Time) {
 		if keys == nil && !strings.Contains(screen, ownerDialogHead) {
 			continue // the usual case: no notice, so no scroll-back read each second
 		}
+		if keys == nil && ownerQuestionOpen(screen) {
+			// The question is open but its shape isn't one cs knows (Claude
+			// changed the wording again): say so, so the next fix starts here.
+			if now.Sub(unknownLogged[name]) > 10*time.Minute {
+				unknownLogged[name] = now
+				logEvent("account: %s: Claude's account question is open but cs can't read it, not answered (last lines: %s)", name, questionShape(screen))
+			}
+			continue
+		}
 		if keys == nil {
 			// A chat stopped on the old account's usage limit shows only the
 			// "nothing was sent" line: no question opens until a message goes
@@ -291,7 +331,7 @@ func answerOwnerDialogs(now time.Time) {
 		if err := session.SendKeys(name, keys...); err != nil {
 			continue
 		}
-		logEvent("daemon: %s: answered Claude's question (account or usage limit): %q", name, choice)
+		logEvent("account: %s: answered Claude's question (account or usage limit): %q", name, emailRe.ReplaceAllString(choice, "<email>"))
 		// Remote Control was refused while the chat sat on the old account:
 		// let the usual retries type /remote-control again.
 		select { // the main loop owns rcTries; it clears this tile's entry
