@@ -632,6 +632,7 @@ Entry format: what the user saw → cause → fix → guard (test or log line) �
 - **Fix (`app/rcproof.go`, issue runner, every 15s):** an idle tile whose latest reply has that ask as a numbered step under "⚠ Your action:", with an empty input box: cs types `/remote-control`; once "/remote-control is active" is on screen it types `send proof`. Not connected after 90s → typed again, at most 3 times (kept on the tmux session, `@cs_rc_proof`, so a restart doesn't repeat it), then logged as given up. Anything sent after the ask (the user's own message) stops it. The ask quoted in prose (outside the action list) is ignored, so a chat explaining it isn't set off.
 - **Guard:** `TestRCProofStep` (the #1311 screen), `TestRCProofDue`. Live check: a fake tile with the ask received `/remote-control`, then `send proof`, then nothing more.
 - **Came back (2026-12-13, #3894): the user typed /remote-control and "rc done send proof" by hand.** The reply never asked for /rc: it wrote "Proof (image cards not available in this session)", listed the shots as bare paths (one wrapped before ".png") and said "Your action: none", so the ask match missed. Now an image path standing on its own line in the latest reply counts as the same ask (`unsentImage`): cs types `/remote-control`, then `send proof`. A path inside a sentence, or a non-image path, doesn't. Guard: `TestRCProofBareShots` (the #3894 screen).
+- **Came back the same hour (14:02, cc_abhyaiska_i1338): a tile sat on Claude's Remote Control menu.** Two causes. (1) The bare-path check above read a `.jpg` path in the tile's last *tool output* (an `ls` after "send proof") as an unsent shot, though the proof had gone at 13:38; now only lines indented like reply text (≤2 columns) count. (2) `/remote-control` typed into a chat that is already connected opens a menu (Disconnect / Show QR code / Continue, "n to close") that waits for a key. Now cs closes a menu it opened in the last 10 minutes with `n`; the menu counts as "connected", so if a real ask is waiting it types `send proof` right after. Every `/remote-control` cs types (this ask, and the account-switch retry in `limitresume.go`) is marked on the tmux session (`@cs_rc_typed`, `markRCTyped`); a menu the user opened is left alone. activity.log: "closed the Remote Control menu cs opened" / "Remote Control was already on (its menu opened)". Guard: `TestRCMenu`, `TestRCProofIgnoresToolOutputPath` (both from that tile's screen). Not seen live yet: the user closed that one by hand 40s before the build landed.
 
 ## Sending a WhatsApp message took a session minutes in Chrome (2026-12-12)
 
@@ -722,3 +723,30 @@ Entry format: what the user saw → cause → fix → guard (test or log line) �
 
 - **Seen:** CS Adv Rajan Kumar asked "Ye reply which software se de rhe" after paragraph-long, polished replies (13 Dec 11:07, 13:31, 13:32, 13:43).
 - **Fix:** the shared doc (`~/.claude/docs/whatsapp-message.md`, "Sound like the developer") and the whatsapp skill now describe the developer's own style, read from his typed messages in several customer chats: one short lowercase line of 3–8 words, split into 2–3 messages, the customer's language, "sir", no bullets/quoted setting names/explanations, offer more as a question. The WhatsApp-window draft prompt (`writeReply`) asks for the same.
+
+## Sessions could only reply, never react (2026-12-13)
+
+- **Asked:** Siddhi answered "i will just update the early posts, no new post for this." A 👍 was the right answer; a session could only write a message.
+- **Built:** `cs whatsapp react --to <chat> [--emoji] [--id]` reacts to their latest message (or one by id). Allowed: 👍 🙏 🎉 👏 ✅; ❤️ and everything else refused (customers misread a heart). Records now keep the sender's id (needed to react in a group); older ones are matched to a group member by name. The doc and skill say when to react instead of replying, still behind Send / Don't send. Live: 👍 on Siddhi's 14:04 message in PracticeStacks Marketing.
+
+## "mv: rename cs-fork.new … No such file" (2026-12-13 14:05)
+
+- **Cause:** two `cs` commands launched together both built into `~/.local/bin/cs-fork.new`; the first moved it, the second's `mv` failed.
+- **Fix (launcher, outside the repo):** each launch builds into its own `cs-fork.new.<pid>`. Two parallel `cs whatsapp status` ran clean, no temp file left.
+
+## Clicking "↑N" on the status line pushed nothing (2026-12-13)
+
+- **Seen:** 14:13:32-38 the user clicked the "↑102" push button on the bottom line (practice-stack) eleven times; nothing happened. A click at 14:14:17 then worked (confirm, "pushed 102 commits").
+- **Cause:** the status line is row 78 of a 79-row window, but all eleven clicks arrived on row 77 (activity.log "click 14..17,77: no tile there"), one row above. Only the exact last row was checked, and its buttons are one row tall.
+- **Fix:** a click on the key-bar row (the row above) hits the same buttons (`↓N`, `↑N`, PR, ↻); nothing on the key bar is clickable, and push/pull still ask first (`app/app.go`). Status-line clicks are now logged: "click x,y: status line button".
+- **Not proven:** why the pointer landed a row high (a pointer near the top edge of the bottom row is the likely reason). If "no tile there" shows up again on row 76 or above, the view is shifted, not the pointer.
+
+## A WhatsApp review message was one unreadable block (2026-12-13 14:22)
+
+- **Seen:** the blog tracker sent Siddhi 3 fixes as one paragraph with "a) … b) … c)" inside the sentences.
+- **Fix:** the doc's "Several points" rule (from the developer's own multi-point messages: intro line, then one numbered point per line, links on their own line) plus the skill and the WhatsApp-window draft prompt. `cs whatsapp send` now refuses a paragraph over 160 characters holding 2+ inline points (`InlineList`, `--force` overrides). Guard: `TestInlineList`.
+
+## Sessions couldn't reply to a specific message; several tiles on one group (2026-12-13 14:27)
+
+- **Seen:** Shekhar wrote "@Naresh Bhosale Invited to chat" in PracticeStacks Team; the session answered with a plain message, not a WhatsApp Reply to his. Three tiles follow that group, but cs kept one tile per chat (the latest sender took the group over).
+- **Fix:** `send --reply-to latest|<id>` quotes the message (ContextInfo stanza id + quoted text + participant; in groups the sender is found by stored id or by name among members); `read --ids` shows ids. Watches are now per chat and tile; each incoming message is routed to ONE tile (`route`): the tile whose message it quotes, else the tile that tagged its sender, else (tags/quotes the user, a followed group, or a direct chat) the tile that wrote there last. Records keep `Tile` (cs-sent) and `For` (routed to). The alert lists the message ids and asks for a reply with `--reply-to`. Old watches.json entries are read as before. Guards: `TestRouteOneTile`, updated watch tests. Live: a quoted reply to the user's own chat.
