@@ -741,7 +741,19 @@ func PaneDead(name string) bool {
 
 // PressKeys types text and Enter into a tmux session.
 func PressKeys(name, text string) error {
+	LeaveCopyMode(name)
 	return exec.Command("tmux", "send-keys", "-t", name, "-l", text+"\r").Run()
+}
+
+// LeaveCopyMode takes a pane out of tmux's scroll-back (copy) mode, if it is
+// in it: keys sent there move the scroll-back cursor and never reach Claude.
+// 2026-12-13 21:51: the user had scrolled up in #3906; cs's /remote-control
+// went into copy mode and was lost, so "send proof" never followed.
+func LeaveCopyMode(name string) {
+	out, err := exec.Command("tmux", "display-message", "-p", "-t", name, "#{pane_in_mode}").Output()
+	if err == nil && strings.TrimSpace(string(out)) == "1" {
+		_ = exec.Command("tmux", "send-keys", "-t", name, "-X", "cancel").Run()
+	}
 }
 
 // PaneLastLine returns the last non-empty line on a tmux session's screen,
@@ -763,6 +775,7 @@ func PaneLastLine(name string) (string, bool) {
 
 // PressEnter sends Enter to a tmux session.
 func PressEnter(name string) error {
+	LeaveCopyMode(name)
 	return exec.Command("tmux", "send-keys", "-t", name, "Enter").Run()
 }
 
@@ -783,5 +796,6 @@ func PaneHistory(name string) string {
 
 // SendKeys sends tmux key names (Down, Enter…) to a session.
 func SendKeys(name string, keys ...string) error {
+	LeaveCopyMode(name)
 	return exec.Command("tmux", append([]string{"send-keys", "-t", name}, keys...)...).Run()
 }
