@@ -85,7 +85,7 @@ func RunIssuesDaemon() error {
 	go watchOwnerDialogs(ownerStop)
 	// WhatsApp linked device (Ctrl+Space B): this process owns the one
 	// connection, so it keeps working with the TUI closed.
-	go (&whatsapp.Runner{Log: logEvent}).Run(ownerStop)
+	go (&whatsapp.Runner{Log: logEvent, Claude: session.RealClaude()}).Run(ownerStop)
 	nextScan := time.Time{}
 
 	for {
