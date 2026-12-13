@@ -4,6 +4,7 @@ import (
 	"claude-squad/session/whatsapp"
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -19,8 +20,9 @@ var whatsappCmd = &cobra.Command{
 	Long: "status: is cs linked to WhatsApp (link: Ctrl+Space then B in cs).\n" +
 		"chats [name|number]: contacts and groups whose name or number contains it.\n" +
 		"read <name|number> [-n 20]: the chat's last messages (kept on this Mac since linking).\n" +
-		"send --to <name|number> --text <message>: send one message. A name must match one chat. In a group, \"@Siddhi\" or \"@Siddhi Bhosale\" becomes a real mention when one member matches. Replies come back to the Claude tile that sent (20 s after they stop typing); a send is refused when a newer message arrived since you last read the chat.\n" +
-		"transcribe <audio file>: a voice note saved from WhatsApp as text (on this Mac, whisper). Voice notes that arrive while linked are transcribed by themselves and shown by read.\n" +
+		"send --to <name|number> --text <message>: send one message. A name must match one chat. In a group, \"@Siddhi\" or \"@Siddhi Bhosale\" becomes a real mention when one member matches. Replies come back to the Claude tile that sent (8 s after they stop typing); a send is refused when a newer message arrived since you last read the chat.\n" +
+		"transcribe <audio file>: a voice note saved from WhatsApp as text (whisper on this Mac; a Hindi note goes to Sarvam when a key is set, see status). Voice notes that arrive while linked are transcribed by themselves and shown by read.\n" +
+		"watch <name|number>: this Claude tile follows that chat without sending first (a group: every member's messages).\n" +
 		"watching: chats whose replies go to a Claude tile. unwatch <name|number>: stop that (no name, inside a tile: all of its chats).\n" +
 		"unlink: log cs out of WhatsApp (Ctrl+Space B links it again).",
 	Args: cobra.MinimumNArgs(1),
@@ -82,6 +84,22 @@ var whatsappCmd = &cobra.Command{
 			for _, x := range w {
 				fmt.Printf("%s → tile %s (since %s)\n", x.Name, x.Tile, x.Sent.Local().Format("02 Jan 15:04"))
 			}
+		case "watch":
+			q := strings.Join(args[1:], " ")
+			if q == "" {
+				return fmt.Errorf("usage: cs whatsapp watch <name|number>")
+			}
+			tile := whatsapp.CurrentTile()
+			if tile == "" {
+				return fmt.Errorf("run it inside the Claude tile that should get the replies")
+			}
+			jid, name, err := whatsapp.ResolveChat(q)
+			if err != nil {
+				return err
+			}
+			dir, _ := os.Getwd()
+			whatsapp.WatchChat(tile, dir, jid, name)
+			fmt.Printf("watching %s: new messages there come to this tile (8 s after they stop typing) for 24 h. cs whatsapp unwatch %q stops it.\n", name, name)
 		case "unwatch":
 			q := strings.Join(args[1:], " ")
 			chat := ""
@@ -137,7 +155,7 @@ var whatsappCmd = &cobra.Command{
 				if jid, _, err := whatsapp.ResolveChat(to); err == nil {
 					if news := whatsapp.Unseen(whatsapp.CurrentTile(), jid); len(news) > 0 {
 						names := whatsapp.ReadNames()
-						fmt.Println("NOT SENT: new message(s) arrived since you last read this chat:")
+						fmt.Println("NOT SENT: the chat moved on since you last read it (their new messages, or the user's own reply from the phone):")
 						for _, r := range news {
 							fmt.Printf("  %s  %s: %s\n", r.At.Local().Format("15:04"), whatsapp.DisplayFrom(r.From, names), r.Text)
 						}
@@ -163,7 +181,7 @@ var whatsappCmd = &cobra.Command{
 				fmt.Println("no @mention made: no single group member matched the name after @ (it went as plain text)")
 			}
 		default:
-			return fmt.Errorf("unknown: %s (status|chats|read|send|transcribe|watching|unwatch|unlink)", args[0])
+			return fmt.Errorf("unknown: %s (status|chats|read|send|transcribe|watch|watching|unwatch|unlink)", args[0])
 		}
 		return nil
 	},
