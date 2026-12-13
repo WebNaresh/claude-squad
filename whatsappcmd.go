@@ -19,7 +19,7 @@ var whatsappCmd = &cobra.Command{
 	Long: "status: is cs linked to WhatsApp (link: Ctrl+Space then B in cs).\n" +
 		"chats [name|number]: contacts and groups whose name or number contains it.\n" +
 		"read <name|number> [-n 20]: the chat's last messages (kept on this Mac since linking).\n" +
-		"send --to <name|number> --text <message>: send one message. A name must match one chat.\n" +
+		"send --to <name|number> --text <message>: send one message. A name must match one chat. In a group, \"@Siddhi\" or \"@Siddhi Bhosale\" becomes a real mention when one member matches.\n" +
 		"transcribe <audio file>: a voice note saved from WhatsApp as text (on this Mac, whisper). Voice notes that arrive while linked are transcribed by themselves and shown by read.\n" +
 		"unlink: log cs out of WhatsApp (Ctrl+Space B links it again).",
 	Args: cobra.MinimumNArgs(1),
@@ -58,7 +58,7 @@ var whatsappCmd = &cobra.Command{
 			fmt.Printf("%s (last %d)\n", name, len(recs))
 			names := whatsapp.ReadNames()
 			for _, r := range recs {
-				fmt.Printf("%s  %s: %s\n", r.At.Local().Format("02 Jan 15:04"), whatsapp.DisplayFrom(r.From, names), strings.ReplaceAll(r.Text, "\n", "\n      "))
+				fmt.Printf("%s  %s: %s\n", r.At.Local().Format("02 Jan 15:04"), whatsapp.DisplayFrom(r.From, names), strings.ReplaceAll(whatsapp.DisplayMentions(r.Text, names), "\n", "\n      "))
 			}
 		case "transcribe":
 			if len(args) != 2 {
@@ -116,6 +116,11 @@ var whatsappCmd = &cobra.Command{
 				return fmt.Errorf("not sent: %s", res.Error)
 			}
 			fmt.Printf("sent to %s\n", res.Chat)
+			if len(res.Mentioned) > 0 {
+				fmt.Printf("mentioned: %s\n", strings.Join(res.Mentioned, ", "))
+			} else if strings.Contains(text, "@") {
+				fmt.Println("no @mention made: no single group member matched the name after @ (it went as plain text)")
+			}
 		default:
 			return fmt.Errorf("unknown: %s (status|chats|read|send|transcribe|unlink)", args[0])
 		}
