@@ -3,8 +3,11 @@ package whatsapp
 // Messages that aren't text: voice notes, photos, videos, documents. Each is
 // stored as a "[voice note 1:06]" style line (plus its caption) so a session
 // knows it exists, and a voice note is turned into text on this Mac with
-// whisper.cpp (whisper-cli + ffmpeg): nothing goes to an outside service, and
-// the audio is deleted once transcribed.
+// whisper.cpp (whisper-cli + ffmpeg), English cleaned up by a local Ollama
+// model. One exception leaves the Mac: a mostly-Hindi note is uploaded to
+// Sarvam (paid) when a key is set (SARVAM_API_KEY or sarvam-key here);
+// without a key, or with CS_SARVAM=off, nothing goes to an outside service.
+// The audio is deleted once transcribed.
 
 import (
 	"bytes"
@@ -35,7 +38,9 @@ const (
 // whisperPrompt steers mixed notes to keep English words in English
 // instead of translating or transliterating them, and names the words our
 // clients (CA/CS firms) use, so "ITR filing" isn't heard as "IT archiving".
-const whisperPrompt = "Hindi aur English mix baat-cheet, CA firm client. Task assign, compliance, GST return, ITR filing, TDS, invoice, payment, PracticeStacks, portal, login, WhatsApp."
+// The Hindi part is in Devanagari on purpose: an all-Latin hint made whisper
+// write Hindi notes in Urdu script, even with -l hi.
+const whisperPrompt = "हिंदी और English mix बातचीत, CA firm का client. Task assign, compliance, GST return, ITR filing, TDS, invoice, payment, PracticeStacks, portal, login, WhatsApp."
 
 // one transcription at a time: whisper uses the whole GPU.
 var transcribeSlot = make(chan struct{}, 1)
@@ -88,6 +93,9 @@ func (r *Runner) transcribeLater(cli *whatsmeow.Client, chat, id, line string, a
 	go func() {
 		transcribeSlot <- struct{}{}
 		defer func() { <-transcribeSlot }()
+		if r.Log != nil {
+			transcribeLog = r.Log // one transcription at a time, so no race
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
 		text, err := func() (string, error) {
@@ -183,16 +191,43 @@ func Transcribe(ctx context.Context, audio string) (string, error) {
 	if out, err := exec.CommandContext(ctx, ffmpeg, "-y", "-loglevel", "error", "-i", audio, "-ar", "16000", "-ac", "1", wav.Name()).CombinedOutput(); err != nil {
 		return "", fmt.Errorf("ffmpeg: %v %s", err, strings.TrimSpace(string(out)))
 	}
-	out, err := exec.CommandContext(ctx, whisper, "-m", model, "-l", "auto", "--prompt", whisperPrompt, "-nt", "-np", "-f", wav.Name()).Output()
-	if err != nil {
-		return "", fmt.Errorf("whisper: %v", err)
+	run := func(lang string) (string, error) {
+		out, err := exec.CommandContext(ctx, whisper, "-m", model, "-l", lang, "--prompt", whisperPrompt, "-nt", "-np", "-f", wav.Name()).Output()
+		if err != nil {
+			return "", fmt.Errorf("whisper: %v", err)
+		}
+		return strings.Join(strings.Fields(string(out)), " "), nil
 	}
-	text := strings.Join(strings.Fields(string(out)), " ")
+	text, err := run("auto")
+	if err != nil {
+		return "", err
+	}
+	// Hindi and Urdu sound the same: whisper sometimes writes a Hindi note
+	// in Urdu script. Our clients write Hindi, so ask again as Hindi.
+	if mostlyUrdu(text) {
+		if hi, err := run("hi"); err == nil && hi != "" {
+			text = hi
+		}
+	}
 	if text == "" {
 		return "", fmt.Errorf("no speech heard")
 	}
+	// Hindi: Sarvam's text (user's choice, paid); on any failure whisper's.
+	if mostlyDevanagari(text) && os.Getenv("CS_SARVAM") != "off" {
+		if key := sarvamKey(); key != "" {
+			if s, err := sarvamTranscribe(ctx, ffmpeg, wav.Name(), key); err == nil {
+				transcribeLog("whatsapp: Hindi voice note transcribed by Sarvam (%s of audio, paid)", wavLength(wav.Name()))
+				return s, nil
+			} else {
+				transcribeLog("whatsapp: Sarvam failed, kept whisper's text: %v", err)
+			}
+		}
+	}
 	return cleanTranscript(ctx, text), nil
 }
+
+// transcribeLog goes to activity.log when the runner set it (Runner.Log).
+var transcribeLog = func(format string, args ...any) {}
 
 // cleanTranscript asks a local Ollama model (cleanupModels) to fix words whisper misheard, e.g. "my tax is showing to them" in a
 // note about tasks. Nothing leaves this Mac. No model, Ollama down, or an
@@ -259,6 +294,21 @@ func cleanWith(ctx context.Context, model, text string) string {
 	return acceptCleanup(text, out.Response)
 }
 
+// mostlyUrdu: over a fifth of the letters are Arabic/Urdu script.
+func mostlyUrdu(s string) bool {
+	ur, all := 0, 0
+	for _, r := range s {
+		switch {
+		case r >= 0x0600 && r <= 0x06FF:
+			ur++
+			all++
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= 0x0900 && r <= 0x097F:
+			all++
+		}
+	}
+	return all > 0 && ur*5 > all
+}
+
 // mostlyDevanagari: over a fifth of the letters are Hindi/Marathi script.
 func mostlyDevanagari(s string) bool {
 	dev, all := 0, 0
@@ -314,4 +364,37 @@ func hasTranscript(chat, id string) bool {
 		}
 	}
 	return false
+}
+
+// wavLength is a 16 kHz mono 16-bit wav's length as "1:06".
+func wavLength(path string) string {
+	st, err := os.Stat(path)
+	if err != nil {
+		return "?"
+	}
+	return clock(uint32((st.Size() - 44) / 32000))
+}
+
+// VoiceSetup says how voice notes are turned into text right now, for
+// `cs whatsapp status`.
+func VoiceSetup() string {
+	m := whisperModel()
+	if m == "" || tool("whisper-cli") == "" || tool("ffmpeg") == "" {
+		return "voice notes: not transcribed (needs ffmpeg, whisper-cpp and " + turboModel + " in " + Dir() + ")"
+	}
+	s := "voice notes: whisper " + strings.TrimSuffix(strings.TrimPrefix(filepath.Base(m), "ggml-"), ".bin")
+	if os.Getenv("CS_TRANSCRIPT_CLEANUP") != "off" {
+		if c := cleanupModel(); c != "" {
+			s += " · English cleaned by " + c + " (local)"
+		}
+	}
+	switch {
+	case os.Getenv("CS_SARVAM") == "off":
+		s += " · Sarvam off (CS_SARVAM=off)"
+	case sarvamKey() != "":
+		s += " · Hindi by Sarvam (paid, audio leaves this Mac)"
+	default:
+		s += " · Sarvam off: no key (SARVAM_API_KEY or " + filepath.Join(Dir(), "sarvam-key") + ")"
+	}
+	return s
 }
