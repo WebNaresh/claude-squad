@@ -7,6 +7,7 @@ package whatsapp
 import (
 	"context"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"go.mau.fi/whatsmeow"
@@ -94,4 +95,17 @@ func DisplayFrom(from string, names map[string]string) string {
 		return n
 	}
 	return from
+}
+
+var mentionRe = regexp.MustCompile(`@(\d{6,})`)
+
+// DisplayMentions shows "@<id>" in a message (how WhatsApp stores a
+// mention) as "@Name" when the id is known.
+func DisplayMentions(text string, names map[string]string) string {
+	return mentionRe.ReplaceAllStringFunc(text, func(m string) string {
+		if n := names[m[1:]]; n != "" {
+			return "@" + n
+		}
+		return m
+	})
 }
