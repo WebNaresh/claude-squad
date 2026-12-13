@@ -1,6 +1,7 @@
 package app
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -106,5 +107,55 @@ func TestRCProofDue(t *testing.T) {
 	}
 	if rcProofDue("rc", 3, now.Add(-time.Hour), now) {
 		t.Error("gives up after 3 tries")
+	}
+}
+
+// The cc_abhyaiska_i1338 tile at 14:02 (2026-12-13): proof already sent,
+// cs typed /remote-control again, Claude opened its menu.
+const rcMenuScreen = `⏺ Sent three images: the seat map page before and after (#1338).
+
+  ⚠ Your action:
+  1. Join Jyotsna's demo at 5 pm: https://meet.google.com/quv-saqp-yeg
+
+✻ Sautéed for 9s · done 1:38 PM
+
+❯ /remote-control
+──────────────────────────────────────── 🟢 myabhyasika-in-seo-report-11-#1338 ─
+────────────────────────────────────────
+  Remote Control
+
+  This session is available in the Claude mobile app and at https://claude.ai/code/session_01TQ.
+
+    Disconnect this session
+    Show QR code   Scan with your phone to open this session
+  ❯ Continue
+
+  ↑/↓ to navigate · enter to select · n to close
+`
+
+func TestRCMenu(t *testing.T) {
+	if !rcMenuOpen(rcMenuScreen) {
+		t.Error("menu not seen")
+	}
+	if got := rcProofStep(rcMenuScreen); got != "" {
+		t.Errorf("proof already sent: step %q, want \"\" (just close the menu)", got)
+	}
+	// A real ask, and the menu opened because Remote Control was already on.
+	withAsk := strings.Replace(rcMenuScreen, "⏺ Sent three images: the seat map page before and after (#1338).",
+		"⏺ Done.\n\n  ⚠ Your action:\n  1. Type /rc in this tile, then say \"send proof\"", 1)
+	if got := rcProofStep(withAsk); got != "proof" {
+		t.Errorf("ask waiting: step %q, want proof", got)
+	}
+	if rcMenuOpen(rcAskScreen + rcInput) {
+		t.Error("no menu on a plain screen")
+	}
+}
+
+// The same tile a few seconds earlier: its last turn's tool output listed a
+// .jpg path. cs read it as an unsent shot and typed /remote-control.
+func TestRCProofIgnoresToolOutputPath(t *testing.T) {
+	screen := "❯ send proof\n\n⏺ Bash(ls shots)\n  ⎿  seatmap-after-highlighted.png\n     /Users/x/.claude/projects/p/tool-results/blob-1.jpg\n  ⎿  Shell cwd was reset\n\n⏺ Sent three images.\n" + rcInput
+	if got := rcProofStep(screen); got != "" {
+		t.Errorf("got %q, want \"\"", got)
 	}
 }
