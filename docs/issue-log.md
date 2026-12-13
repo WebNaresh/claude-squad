@@ -674,3 +674,9 @@ Entry format: what the user saw → cause → fix → guard (test or log line) �
 - **Seen:** limit 6, 3 sessions running in practice-stack; pressing N ticked 4 issues instead of 3.
 - **Cause:** the picker opened by hand ticked `IssuePickDefault` (5, minus busy/skipped ones); only the auto loop passed the free slot count.
 - **Fix:** opening by hand ticks limit − running (`freeSlotTicks`, same count as the auto loop); none free ticks nothing. The limit line shows "3 running, 3 free". Guard: `TestTickLimitFreeSlots`.
+
+## "@Siddhi" in a group message didn't tag her (2026-12-13)
+
+- **Seen:** cs sent "Good morning @Siddhi Bhosale, …" to PracticeStacks Marketing; WhatsApp showed it as plain text, no highlighted name, no notification for her.
+- **Cause:** cs sent plain text. A WhatsApp mention is "@<member id>" in the text plus that id in the message's mention list.
+- **Fix:** in groups `send` looks up the members and their names (names.json under phone and private group id), turns "@Full Name" or a unique "@FirstName" into a real mention, and prints `mentioned: …`. A name two members share, or part of a word, is left as text. `read` shows incoming mentions as "@Name" instead of the id. Guards: `TestMentionText`, `TestDisplayMentions`.
