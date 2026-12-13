@@ -38,6 +38,10 @@ type Record struct {
 	Tile string `json:"tile,omitempty"`
 	// For: for an incoming message, the tile it was routed to (watch.go).
 	For string `json:"for,omitempty"`
+	// RawText: a voice note's whisper text before clean-up; Audio: its file
+	// while kept (3 days). `read --raw` shows them.
+	RawText string `json:"raw_text,omitempty"`
+	Audio   string `json:"audio,omitempty"`
 }
 
 const keepPerChat = 200
