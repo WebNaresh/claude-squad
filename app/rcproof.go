@@ -119,7 +119,8 @@ func rcProofStep(screen string) string {
 			}
 			return "" // a message went in after the ask: Claude took it from there
 		}
-		if strings.Contains(l, "/remote-control is active") || strings.Contains(l, "Remote Control connected") {
+		if strings.Contains(l, "/remote-control is active") || strings.Contains(l, "Remote Control connected") ||
+			strings.Contains(l, "This session is available in the Claude mobile app") {
 			active = true
 			continue
 		}
@@ -178,14 +179,69 @@ func rcProofDue(step string, n int, at, now time.Time) bool {
 	return now.Sub(at) >= rcProofRetry
 }
 
+// markRCTyped records on the tmux session that cs typed /remote-control
+// (any path: the proof ask, or the account-switch retry), so the menu it
+// may open is known to be cs's to close.
+func markRCTyped(name string, at time.Time) {
+	_ = exec.Command("tmux", "set-option", "-q", "-t", name, "@cs_rc_typed", strconv.FormatInt(at.Unix(), 10)).Run()
+}
+
+func rcTypedAt(name string) time.Time {
+	out, err := exec.Command("tmux", "show-options", "-qv", "-t", name, "@cs_rc_typed").Output()
+	if err != nil {
+		return time.Time{}
+	}
+	sec, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
+	if err != nil {
+		return time.Time{}
+	}
+	return time.Unix(sec, 0)
+}
+
+// rcMenuOpen: /remote-control typed into a chat that is already connected
+// opens Claude's Remote Control menu (Disconnect / Show QR code /
+// Continue), which waits for a key. Seen 2026-12-13 14:02 on
+// cc_abhyaiska_i1338: cs typed it and the tile sat on the menu.
+func rcMenuOpen(screen string) bool {
+	lines := strings.Split(strings.TrimRight(screen, "\n "), "\n")
+	if len(lines) > 15 {
+		lines = lines[len(lines)-15:]
+	}
+	tail := strings.Join(lines, "\n")
+	return strings.Contains(tail, "Disconnect this session") && strings.Contains(tail, "n to close")
+}
+
 // sendProofAfterRC answers the "/rc … send proof" ask, or a reply that
 // listed its proof shots as bare paths, in idle tiles.
 func sendProofAfterRC(sessions []*session.ExternalSession, done map[string]bool, now time.Time) {
 	for _, e := range sessions {
-		if e.Kind != session.KindTmux || e.Live == "" || e.Status == "busy" || e.Status == "waiting" {
+		if e.Kind != session.KindTmux || e.Live == "" || e.Status == "busy" {
 			continue
 		}
-		step := rcProofStep(session.PaneScreen(e.Live))
+		screen := session.PaneScreen(e.Live)
+		if rcMenuOpen(screen) {
+			// Only a menu cs opened (cs typed /remote-control in the last 10
+			// minutes, any path): one the user opened is theirs to answer.
+			if at := rcTypedAt(e.Live); at.IsZero() || now.Sub(at) > 10*time.Minute {
+				continue
+			}
+			markRCTyped(e.Live, time.Time{}.Add(time.Second)) // handled: don't close a later menu the user opens
+			step := rcProofStep(screen)                       // the menu means Remote Control is on
+			_ = session.SendKeys(e.Live, "n")
+			setRCProofTries(e.Live, -1, now)
+			if step == "proof" {
+				time.Sleep(400 * time.Millisecond)
+				_ = session.PressKeys(e.Live, "send proof")
+				logEvent("daemon: %s: Remote Control was already on (its menu opened), closed it and typed \"send proof\"", e.Name)
+			} else {
+				logEvent("daemon: %s: closed the Remote Control menu cs opened (no proof waiting)", e.Name)
+			}
+			continue
+		}
+		if e.Status == "waiting" {
+			continue
+		}
+		step := rcProofStep(screen)
 		if step == "" {
 			continue
 		}
@@ -215,6 +271,7 @@ func sendProofAfterRC(sessions []*session.ExternalSession, done map[string]bool,
 				continue
 			}
 			_ = session.PressKeys(e.Live, "/remote-control")
+			markRCTyped(e.Live, now)
 			setRCProofTries(e.Live, n+1, now)
 			logEvent("daemon: %s: reply asks for /rc and \"send proof\", typed /remote-control", e.Name)
 		}
