@@ -367,3 +367,72 @@ func NextAccount(now time.Time) (*SavedAccount, bool) {
 	}
 	return best, best != nil
 }
+
+// The primary account is used first: when it hit its limit and cs moved to
+// another one, cs moves back as soon as its limit has reset (user,
+// 2026-12-13: "use support@ first, then pradip@ until support@ resets").
+func primaryFile() (string, error) {
+	cfg, err := config.GetConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(cfg, "primary-account"), nil
+}
+
+// SetPrimaryAccount saves name as the primary account ("" clears it).
+func SetPrimaryAccount(name string) error {
+	f, err := primaryFile()
+	if err != nil {
+		return err
+	}
+	if name == "" {
+		_ = os.Remove(f)
+		return nil
+	}
+	if _, err := LoadAccount(name); err != nil {
+		return fmt.Errorf("no saved account %q", name)
+	}
+	return os.WriteFile(f, []byte(name+"\n"), 0o600)
+}
+
+// PrimaryAccount returns the primary account, if one is set and saved.
+func PrimaryAccount() (*SavedAccount, bool) {
+	f, err := primaryFile()
+	if err != nil {
+		return nil, false
+	}
+	b, err := os.ReadFile(f)
+	if err != nil {
+		return nil, false
+	}
+	acc, err := LoadAccount(strings.TrimSpace(string(b)))
+	if err != nil {
+		return nil, false
+	}
+	return acc, true
+}
+
+// BackToPrimary says whether to switch back to the primary account now: it
+// isn't the current one, and its limit (recorded when cs moved off it) has
+// reset at least margin ago.
+func BackToPrimary(now time.Time, margin time.Duration) (*SavedAccount, bool) {
+	p, ok := PrimaryAccount()
+	if !ok || p.AccountUUID == CurrentAccountUUID() || p.LimitedUntil.IsZero() {
+		return nil, false
+	}
+	if now.Before(p.LimitedUntil.Add(margin)) {
+		return nil, false
+	}
+	return p, true
+}
+
+// ClearLimit forgets an account's recorded limit (after moving back to it, so
+// a later manual switch away isn't undone).
+func ClearLimit(name string) {
+	if a, err := LoadAccount(name); err == nil {
+		a.LimitedUntil = time.Time{}
+		if p, err := accountPath(name); err == nil {
+			_ = writeAccount(p, a)
+		}
+	}
+}
