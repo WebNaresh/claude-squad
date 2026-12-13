@@ -272,6 +272,10 @@ func watchOwnerDialogs(stop <-chan struct{}) {
 			return
 		case now := <-t.C:
 			answerOwnerDialogs(now)
+			if now.Second()%5 == 0 {
+				releaseJunkEditors()
+				clearJunkPrompts()
+			}
 		}
 	}
 }
