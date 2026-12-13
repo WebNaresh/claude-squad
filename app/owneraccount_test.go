@@ -167,3 +167,33 @@ func TestOwnerDialogKeysUnderStatusLines(t *testing.T) {
 		t.Fatalf("got %v %q", keys, choice)
 	}
 }
+
+// Claude's Dec 2026 wording: lowercase footer, "Change login" and a
+// two-line "don't ask again" option (user's screenshot, 13 Dec 13:07).
+func TestOwnerDialogKeysLowercaseFooter(t *testing.T) {
+	screen := `
+ This session belongs to another account
+
+ Started as    support@practicestacks.in
+ Logged in as  pradip@practicestacks.in
+
+   Exit Claude Code
+   Change login
+ ❯ Copy to pradip@practicestacks.in and continue
+   Continue, and don't ask again for
+   support@practicestacks.in → pradip@practicestacks.in
+
+ enter to confirm · n to exit
+ 🟢 document-upload-verification-system-#3891
+`
+	keys, choice := ownerDialogKeys(screen)
+	if strings.Join(keys, ",") != "Enter" || choice != "Copy to pradip@practicestacks.in and continue" {
+		t.Fatalf("keys %v choice %q", keys, choice)
+	}
+	// Cursor on "Exit Claude Code": two Downs, never Enter on Exit.
+	screen2 := strings.Replace(strings.Replace(screen, " ❯ Copy", "   Copy", 1), "   Exit Claude", " ❯ Exit Claude", 1)
+	keys, _ = ownerDialogKeys(screen2)
+	if strings.Join(keys, ",") != "Down,Down,Enter" {
+		t.Fatalf("from Exit: %v", keys)
+	}
+}
