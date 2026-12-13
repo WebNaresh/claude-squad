@@ -44,7 +44,7 @@ type IssuePicker struct {
 	// oldest; s switches it, saved per project by the caller.
 	NewestFirst bool
 	// TickLimit is how many issues are ticked when the list arrives (0:
-	// IssuePickDefault). The auto loop sets it to the free session slots.
+	// IssuePickDefault, <0: none). Set to the free session slots.
 	TickLimit int
 	// Auto says the auto loop opened the picker and why ("1 free slot …");
 	// AutoOn is whether the loop runs for this project (a switches it).
@@ -53,7 +53,9 @@ type IssuePicker struct {
 	// Limit is this project's session limit, LimitAll the all-projects one,
 	// LimitOwn whether the project has its own. EditAll: +/- change LimitAll
 	// (g switches). The caller saves them; the picker only shows them.
-	Limit, LimitAll   int
+	Limit, LimitAll int
+	// Slots: "3 running, 3 free", shown after the limit (picker opened by hand).
+	Slots             string
 	LimitOwn, EditAll bool
 	selected          map[int]bool
 	// Me and Pinned decide whose issues come first (session.Issue.Priority);
@@ -161,11 +163,21 @@ func (p *IssuePicker) SetIssues(issues []session.Issue, busy map[int]bool, err e
 	p.tickDefault()
 }
 
+// Retick clears the ticks and ticks tick issues again (see TickLimit),
+// after the session limit changed in the picker.
+func (p *IssuePicker) Retick(tick int) {
+	p.TickLimit, p.selected = tick, map[int]bool{}
+	p.tickDefault()
+}
+
 // tickDefault ticks the first IssuePickDefault issues in list order that
 // have no session and weren't skipped.
 func (p *IssuePicker) tickDefault() {
 	limit := p.TickLimit
-	if limit <= 0 {
+	if limit < 0 { // no free session slot: tick nothing
+		return
+	}
+	if limit == 0 {
 		limit = IssuePickDefault
 	}
 	p.tickFirst(limit)
@@ -694,6 +706,9 @@ func (p *IssuePicker) limitLine() string {
 		line = fmt.Sprintf("%d this project  (all projects: %d)", p.Limit, p.LimitAll)
 	default:
 		line = fmt.Sprintf("%d this project, same as all projects", p.Limit)
+	}
+	if p.Slots != "" {
+		line += " · " + p.Slots
 	}
 	return ipTitleStyle.Render("Limit: ") + line
 }
