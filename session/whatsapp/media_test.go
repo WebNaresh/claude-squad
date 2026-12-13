@@ -63,3 +63,15 @@ func TestMostlyDevanagari(t *testing.T) {
 		}
 	}
 }
+
+func TestMostlyUrdu(t *testing.T) {
+	for s, want := range map[string]bool{
+		"Business owners, leads لانے کے لیے پیسہ بھی آپ خرچ کر رہے ہو": true,
+		"अगर client data देता है":                                      false,
+		"So my task is showing": false,
+	} {
+		if got := mostlyUrdu(s); got != want {
+			t.Errorf("mostlyUrdu(%q) = %v, want %v", s, got, want)
+		}
+	}
+}
