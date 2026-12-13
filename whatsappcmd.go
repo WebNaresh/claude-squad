@@ -71,7 +71,14 @@ var whatsappCmd = &cobra.Command{
 				if ids, _ := cmd.Flags().GetBool("ids"); ids {
 					fmt.Printf("[%s] ", r.ID)
 				}
-				fmt.Printf("%s  %s: %s\n", r.At.Local().Format("02 Jan 15:04"), whatsapp.DisplayFrom(r.From, names), strings.ReplaceAll(whatsapp.DisplayMentions(r.Text, names), "\n", "\n      "))
+				text := r.Text
+				if raw, _ := cmd.Flags().GetBool("raw"); raw && r.RawText != "" {
+					text = r.RawText + "  (raw whisper)"
+					if r.Audio != "" {
+						text += "  audio: " + r.Audio
+					}
+				}
+				fmt.Printf("%s  %s: %s\n", r.At.Local().Format("02 Jan 15:04"), whatsapp.DisplayFrom(r.From, names), strings.ReplaceAll(whatsapp.DisplayMentions(text, names), "\n", "\n      "))
 			}
 		case "transcribe":
 			if len(args) != 2 {
@@ -79,11 +86,15 @@ var whatsappCmd = &cobra.Command{
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			defer cancel()
-			text, err := whatsapp.Transcribe(ctx, args[1])
+			text, raw, err := whatsapp.TranscribeBoth(ctx, args[1])
 			if err != nil {
 				return err
 			}
-			fmt.Println(text)
+			if r, _ := cmd.Flags().GetBool("raw"); r {
+				fmt.Println(raw)
+			} else {
+				fmt.Println(text)
+			}
 		case "watching":
 			w := whatsapp.ReadWatches()
 			if len(w) == 0 {
@@ -357,6 +368,7 @@ func init() {
 	whatsappCmd.Flags().String("emoji", "👍", "react: 👍 🙏 🎉 👏 or ✅ (never ❤️); none removes your reaction")
 	whatsappCmd.Flags().String("id", "", "react: the message id (default: their latest message)")
 	whatsappCmd.Flags().String("reply-to", "", "send: quote a message, like WhatsApp's Reply: latest (their newest) or a message id")
+	whatsappCmd.Flags().Bool("raw", false, "read: voice notes as whisper heard them, before clean-up (slips kept), with the audio file while kept")
 	whatsappCmd.Flags().Bool("ids", false, "read: show each message's id (for --reply-to / react --id)")
 	whatsappCmd.Flags().String("file", "", "send-file: the photo or document to send")
 	whatsappCmd.Flags().Bool("confirm", false, "delete: the user said yes (deleting for everyone can't be undone)")
