@@ -1,7 +1,10 @@
 package whatsapp
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
@@ -73,5 +76,19 @@ func TestMostlyUrdu(t *testing.T) {
 		if got := mostlyUrdu(s); got != want {
 			t.Errorf("mostlyUrdu(%q) = %v, want %v", s, got, want)
 		}
+	}
+}
+
+func TestRawTextKept(t *testing.T) {
+	t.Setenv("CLAUDE_SQUAD_HOME", t.TempDir())
+	_ = os.MkdirAll(filepath.Join(Dir(), "media"), 0o700)
+	chat := "919000000000@s.whatsapp.net"
+	storeMessages(chat, Record{ID: "v1", At: time.Now(), From: "A", Text: "[voice note 0:30] (transcribing…)"})
+	_ = os.WriteFile(filepath.Join(Dir(), "media", "v1.ogg"), []byte("x"), 0o600)
+	updateRecord(chat, "v1", "[voice note 0:30] Fix the cover.")
+	setRecordRaw(chat, "v1", "[voice note 0:30] fix the the cover uh", AudioFile("v1"))
+	r := ReadMessages(chat)[0]
+	if r.Text != "[voice note 0:30] Fix the cover." || r.RawText != "[voice note 0:30] fix the the cover uh" || r.Audio == "" {
+		t.Fatalf("record = %+v", r)
 	}
 }
