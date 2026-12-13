@@ -368,6 +368,10 @@ var typeInto = func(tile, text string) error {
 	if err := exec.CommandContext(ctx, "tmux", "has-session", "-t", "="+tile).Run(); err != nil {
 		return fmt.Errorf("no tile %s", tile)
 	}
+	// Scrolled up (copy mode): the paste would be lost.
+	if out, err := exec.CommandContext(ctx, "tmux", "display-message", "-p", "-t", "="+tile+":", "#{pane_in_mode}").Output(); err == nil && strings.TrimSpace(string(out)) == "1" {
+		_ = exec.CommandContext(ctx, "tmux", "send-keys", "-t", "="+tile+":", "-X", "cancel").Run()
+	}
 	buf := fmt.Sprintf("cs-wa-%d", time.Now().UnixNano())
 	load := exec.CommandContext(ctx, "tmux", "load-buffer", "-b", buf, "-")
 	load.Stdin = strings.NewReader(text)
