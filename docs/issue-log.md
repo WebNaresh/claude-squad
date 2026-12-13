@@ -763,3 +763,13 @@ Entry format: what the user saw → cause → fix → guard (test or log line) �
 - **Built (`session/whatsapp/actions.go`):** `cs whatsapp edit` (own latest message or `--id`; refused after 15 min, WhatsApp's window is 20), `delete --confirm` (delete for everyone; refused without --confirm, shows the message), `send-file` (jpg/png/webp as a photo, anything else as a document, ≤64 MB, caption). All go through the runner, update the stored line ("(edited)", "[deleted for everyone]") and the sent log. Live in the user's own chat: photo sent, text edited, delete refused then done.
 - **Not built:** pin (whatsmeow has no builder), star (phone-local), forward (send-file + text covers it).
 - **Came back (13 Dec 15:40): messages too long to be typed.** A 1,100-character video brief to Prajakta ("as a human I can't type this big"). `send` and `edit` now refuse more than 450 characters (`TooLong`, links not counted; the developer's own longest work messages are ~350), suggesting 2–3 short messages, a file or a call; `--force` overrides. Doc, skill and draft prompt say the same. Guard: `TestTooLong`.
+
+## Voice-note clean-up erased a tester's slips (2026-12-13, glitchgrab #1053)
+
+- **Seen:** a tester read script versions aloud as voice notes to find where she stumbles; the local English clean-up rewrote her transcripts (two different readings came out word for word the same), and the audio was deleted, so nothing could be redone.
+- **Fix:** whisper's raw text is kept on the message (`raw_text`) next to the cleaned text; `cs whatsapp read --raw` shows it plus the audio path; `cs whatsapp transcribe --raw <file>` prints it. Voice-note audio stays in `~/.claude-squad/whatsapp/media/` for 3 days (`AudioFile`, `cleanOldAudio`) so `transcribe` can redo it. Default output stays cleaned. Guard: `TestRawTextKept`.
+
+## cs typed into a scrolled-up tile and the keys were lost (2026-12-13 21:51, #3906)
+
+- **Seen:** #3906's reply asked "/rc, then send proof"; the user saw nothing happen. Log: 21:51:47 the user scrolled up in that tile (tmux copy mode), 21:51:52 cs typed `/remote-control`: in copy mode the keys move the scroll-back cursor, so it never reached Claude.
+- **Fix:** `session.LeaveCopyMode` runs before every key cs sends to a tile (`PressKeys`, `SendKeys`, `PressEnter`, the issue-comment paste, the WhatsApp alert paste): a pane in copy mode is taken out first. Live: a pane in copy mode got `PressKeys` text, left the mode, text arrived; #3906's retry at 21:53:39 got Remote Control on and "send proof" at 21:53:54.
