@@ -1,0 +1,111 @@
+package whatsapp
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
+	"google.golang.org/protobuf/proto"
+)
+
+func TestForMe(t *testing.T) {
+	me := types.NewJID("919800000001", types.DefaultUserServer)
+	lid := types.NewJID("55501", types.HiddenUserServer)
+	ci := func(mentions []string, participant string) *waE2E.ContextInfo {
+		c := &waE2E.ContextInfo{MentionedJID: mentions}
+		if participant != "" {
+			c.Participant = proto.String(participant)
+		}
+		return c
+	}
+	cases := []struct {
+		name string
+		ci   *waE2E.ContextInfo
+		want bool
+	}{
+		{"no context", nil, false},
+		{"tagged by phone", ci([]string{"919800000001@s.whatsapp.net"}, ""), true},
+		{"tagged by LID", ci([]string{"55501@lid"}, ""), true},
+		{"someone else tagged", ci([]string{"919800000002@s.whatsapp.net"}, ""), false},
+		{"reply to my message", ci(nil, "919800000001:3@s.whatsapp.net"), true},
+		{"reply to someone else", ci(nil, "919800000009@s.whatsapp.net"), false},
+	}
+	for _, c := range cases {
+		if got := forMe(c.ci, me, lid); got != c.want {
+			t.Errorf("%s: got %v", c.name, got)
+		}
+	}
+}
+
+func TestIsYes(t *testing.T) {
+	for s, want := range map[string]bool{"YES": true, " yes.": true, "Yes": true, "NO": false, "": false, "Maybe yes": false} {
+		if isYes(s) != want {
+			t.Errorf("%q", s)
+		}
+	}
+}
+
+// A direct message in a linked chat goes: Ollama says YES → Claude writes →
+// draft "ready". History, own messages and unlinked chats get nothing.
+func TestDraftFlow(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLAUDE_SQUAD_HOME", home)
+	_ = os.MkdirAll(Dir(), 0o700)
+	project := t.TempDir()
+
+	answer := "YES"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"response":"` + answer + `"}`))
+	}))
+	defer srv.Close()
+	ollamaURL = srv.URL
+	ollamaModel = func() string { return "test-model" }
+
+	fake := filepath.Join(t.TempDir(), "claude")
+	_ = os.WriteFile(fake, []byte("#!/bin/sh\necho \"Open Settings and press Save again.\"\n"), 0o755)
+
+	client := types.NewJID("919811111111", types.DefaultUserServer)
+	_ = SetLink(Link{JID: client.String(), Name: "Client A", Project: project})
+	r := &Runner{Log: t.Logf, Claude: fake, connectedAt: time.Now().Add(-time.Minute)}
+
+	msg := func(id string, chat types.JID, fromMe bool, at time.Time) *events.Message {
+		return &events.Message{
+			Info:    types.MessageInfo{MessageSource: types.MessageSource{Chat: chat, Sender: chat, IsFromMe: fromMe}, ID: id, PushName: "A", Timestamp: at},
+			Message: &waE2E.Message{Conversation: proto.String("Save button does nothing on the invoice page")},
+		}
+	}
+	r.onMessage(nil, msg("old", client, false, time.Now().Add(-time.Hour)))                                  // history
+	r.onMessage(nil, msg("mine", client, true, time.Now()))                                                  // own
+	r.onMessage(nil, msg("other", types.NewJID("919822222222", types.DefaultUserServer), false, time.Now())) // not linked
+	r.onMessage(nil, msg("q1", client, false, time.Now()))
+
+	waitState := func(id, want string) Draft {
+		for i := 0; i < 50; i++ {
+			for _, d := range ReadDrafts() {
+				if d.ID == id && d.State == want {
+					return d
+				}
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		t.Fatalf("%s never reached %s: %+v", id, want, ReadDrafts())
+		return Draft{}
+	}
+	d := waitState("q1", "ready")
+	if d.Reply != "Open Settings and press Save again." {
+		t.Errorf("reply %q", d.Reply)
+	}
+	if n := len(ReadDrafts()); n != 1 {
+		t.Errorf("history, own and unlinked messages made drafts: %d drafts", n)
+	}
+
+	answer = "NO"
+	r.onMessage(nil, msg("chat", client, false, time.Now()))
+	waitState("chat", "dropped")
+}
