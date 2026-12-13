@@ -111,6 +111,7 @@ func RunIssuesDaemon() error {
 		// after the reset.
 		if time.Now().After(nextLimitCheck) {
 			nextLimitCheck = time.Now().Add(15 * time.Second)
+			backToPrimary(time.Now())
 			if list, _, err := session.ListExternalSessions(); err == nil {
 				if at := resumeAfterLimit(list, limitDone, time.Now()); !at.IsZero() && at.Before(nextLimitCheck) {
 					nextLimitCheck = at // a reset is due before the next scan
