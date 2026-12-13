@@ -32,6 +32,12 @@ type Record struct {
 	// ByCS: sent through `cs whatsapp send`, not typed by the user on the
 	// phone or WhatsApp Web (watch.go tells the two apart).
 	ByCS bool `json:"by_cs,omitempty"`
+	// Sender: who sent it (JID), needed to react to it in a group.
+	Sender string `json:"sender,omitempty"`
+	// Tile: for a message sent through cs, the Claude tile that sent it.
+	Tile string `json:"tile,omitempty"`
+	// For: for an incoming message, the tile it was routed to (watch.go).
+	For string `json:"for,omitempty"`
 }
 
 const keepPerChat = 200
@@ -121,7 +127,7 @@ func (r *Runner) recordMessage(cli *whatsmeow.Client, evt *events.Message) (type
 		r.transcribeLater(cli, key.String(), evt.Info.ID, text, audio)
 		return key, true
 	}
-	storeMessages(key.String(), Record{ID: evt.Info.ID, At: evt.Info.Timestamp, From: from, FromMe: evt.Info.IsFromMe, Text: text})
+	storeMessages(key.String(), Record{ID: evt.Info.ID, At: evt.Info.Timestamp, From: from, FromMe: evt.Info.IsFromMe, Text: text, Sender: evt.Info.Sender.ToNonAD().String()})
 	// Only chats a session follows: other chats' photos stay on the phone.
 	if img := evt.Message.GetImageMessage(); img != nil && cli != nil && time.Since(evt.Info.Timestamp) < photoMaxAge && watched(key.String()) {
 		r.savePhotoLater(cli, key.String(), evt.Info.ID, text, img)
