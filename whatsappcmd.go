@@ -15,12 +15,13 @@ import (
 // typing into WhatsApp Web in Chrome (~/.claude/docs/whatsapp-message.md).
 var whatsappCmd = &cobra.Command{
 	Use:   "whatsapp",
-	Short: "Send WhatsApp messages from the linked phone (status|chats|read|send|transcribe|unlink)",
+	Short: "Send WhatsApp messages from the linked phone (status|chats|read|send|transcribe|watching|unwatch|unlink)",
 	Long: "status: is cs linked to WhatsApp (link: Ctrl+Space then B in cs).\n" +
 		"chats [name|number]: contacts and groups whose name or number contains it.\n" +
 		"read <name|number> [-n 20]: the chat's last messages (kept on this Mac since linking).\n" +
-		"send --to <name|number> --text <message>: send one message. A name must match one chat. In a group, \"@Siddhi\" or \"@Siddhi Bhosale\" becomes a real mention when one member matches.\n" +
+		"send --to <name|number> --text <message>: send one message. A name must match one chat. In a group, \"@Siddhi\" or \"@Siddhi Bhosale\" becomes a real mention when one member matches. Replies come back to the Claude tile that sent (20 s after they stop typing); a send is refused when a newer message arrived since you last read the chat.\n" +
 		"transcribe <audio file>: a voice note saved from WhatsApp as text (on this Mac, whisper). Voice notes that arrive while linked are transcribed by themselves and shown by read.\n" +
+		"watching: chats whose replies go to a Claude tile. unwatch <name|number>: stop that (no name, inside a tile: all of its chats).\n" +
 		"unlink: log cs out of WhatsApp (Ctrl+Space B links it again).",
 	Args: cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -56,6 +57,7 @@ var whatsappCmd = &cobra.Command{
 			if len(recs) > n {
 				recs = recs[len(recs)-n:]
 			}
+			whatsapp.MarkSeen(whatsapp.CurrentTile(), jid)
 			fmt.Printf("%s (last %d)\n", name, len(recs))
 			names := whatsapp.ReadNames()
 			for _, r := range recs {
@@ -72,6 +74,29 @@ var whatsappCmd = &cobra.Command{
 				return err
 			}
 			fmt.Println(text)
+		case "watching":
+			w := whatsapp.ReadWatches()
+			if len(w) == 0 {
+				fmt.Println("no chat sends its replies to a Claude tile right now")
+			}
+			for _, x := range w {
+				fmt.Printf("%s → tile %s (since %s)\n", x.Name, x.Tile, x.Sent.Local().Format("02 Jan 15:04"))
+			}
+		case "unwatch":
+			q := strings.Join(args[1:], " ")
+			chat := ""
+			if q != "" {
+				jid, _, err := whatsapp.ResolveChat(q)
+				if err != nil {
+					return err
+				}
+				chat = jid
+			}
+			tile := whatsapp.CurrentTile()
+			if chat == "" && tile == "" {
+				return fmt.Errorf("usage: cs whatsapp unwatch <name|number> (or run it inside the tile to stop all of its chats)")
+			}
+			fmt.Printf("stopped %d\n", whatsapp.Unwatch(chat, tile))
 		case "unlink":
 			if whatsapp.ReadStatus().State != "linked" {
 				return fmt.Errorf("not linked")
@@ -106,6 +131,21 @@ var whatsappCmd = &cobra.Command{
 			if to == "" || text == "" {
 				return fmt.Errorf("usage: cs whatsapp send --to <name|number> --text <message>")
 			}
+			// A reply that came in after this session last read the chat:
+			// sending now would answer an older conversation.
+			if force, _ := cmd.Flags().GetBool("force"); !force {
+				if jid, _, err := whatsapp.ResolveChat(to); err == nil {
+					if news := whatsapp.Unseen(whatsapp.CurrentTile(), jid); len(news) > 0 {
+						names := whatsapp.ReadNames()
+						fmt.Println("NOT SENT: new message(s) arrived since you last read this chat:")
+						for _, r := range news {
+							fmt.Printf("  %s  %s: %s\n", r.At.Local().Format("15:04"), whatsapp.DisplayFrom(r.From, names), r.Text)
+						}
+						whatsapp.MarkSeen(whatsapp.CurrentTile(), jid)
+						return fmt.Errorf("rewrite the reply for these, ask Send / Edit / Don't send again, then send (--force sends the old text anyway)")
+					}
+				}
+			}
 			res, err := whatsapp.Queue(to, text, 30*time.Second)
 			if err != nil {
 				return err
@@ -123,7 +163,7 @@ var whatsappCmd = &cobra.Command{
 				fmt.Println("no @mention made: no single group member matched the name after @ (it went as plain text)")
 			}
 		default:
-			return fmt.Errorf("unknown: %s (status|chats|read|send|transcribe|unlink)", args[0])
+			return fmt.Errorf("unknown: %s (status|chats|read|send|transcribe|watching|unwatch|unlink)", args[0])
 		}
 		return nil
 	},
@@ -133,5 +173,6 @@ func init() {
 	whatsappCmd.Flags().String("to", "", "contact or group name (must match one chat), or a phone number with country code")
 	whatsappCmd.Flags().String("text", "", "the message")
 	whatsappCmd.Flags().IntP("n", "n", 20, "read: how many messages")
+	whatsappCmd.Flags().Bool("force", false, "send: even if new messages arrived since you last read the chat")
 	rootCmd.AddCommand(whatsappCmd)
 }
