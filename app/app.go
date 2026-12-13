@@ -101,6 +101,8 @@ const (
 	stateIssuePicker
 	// stateTabPicker is the state when the hidden projects list is displayed.
 	stateTabPicker
+	// stateWhatsApp is the WhatsApp link window (Ctrl+Space B).
+	stateWhatsApp
 )
 
 type home struct {
@@ -216,7 +218,9 @@ type home struct {
 	issueCache  map[string][]session.Issue // last issue list per project, shown at once next time
 	// tabPicker lists the hidden projects; quietAt is when quiet tabs were
 	// last worked out and tabLastUsed when Claude last ran in each project.
-	tabPicker   *tabPicker
+	tabPicker *tabPicker
+	// wa is the WhatsApp window's state (Ctrl+Space B).
+	wa          *waPanel
 	quietAt     time.Time
 	tabLastUsed map[string]time.Time
 	issueQueue  []queuedIssue
@@ -620,6 +624,16 @@ func (m *home) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	defer watchUpdate(msg)() // lag watchdog (watchdog.go)
 	countMsg(msg)
 	switch msg := msg.(type) {
+	case waNoteMsg:
+		if m.wa != nil {
+			m.wa.note = msg.text
+		}
+		return m, nil
+	case waTickMsg:
+		if m.state == stateWhatsApp {
+			return m, waTick() // redraws the QR as WhatsApp rotates it
+		}
+		return m, nil
 	case hideErrMsg:
 		m.errBox.Clear()
 	case dragScrollMsg:
@@ -1087,6 +1101,9 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 	}
 	if m.state == stateTabPicker {
 		return m, m.handleTabPickerKey(msg)
+	}
+	if m.state == stateWhatsApp {
+		return m, m.handleWhatsAppKey(msg)
 	}
 	if m.serversFocused && m.state == stateDefault {
 		return m, m.handleServersKey(msg)
@@ -2283,6 +2300,8 @@ func (m *home) view() string {
 		return m.placeCentered(m.issuePicker.Render(), mainView)
 	} else if m.state == stateTabPicker && m.tabPicker != nil {
 		return m.placeCentered(m.tabPicker.render(), mainView)
+	} else if m.state == stateWhatsApp {
+		return m.placeCentered(m.renderWhatsApp(), mainView)
 	} else if m.state == stateCommit && m.commitOverlay != nil {
 		return m.placeCentered(m.commitOverlay.Render(), mainView)
 	} else if m.state == stateConfirm {
