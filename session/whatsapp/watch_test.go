@@ -55,7 +55,7 @@ func TestDeliverReplies(t *testing.T) {
 	typeInto = func(tile, text string) error { got = append(got, tile+"|"+text); return nil }
 	r := &Runner{Log: func(string, ...any) {}}
 	r.deliverReplies(sagar)
-	if len(got) != 1 || !strings.Contains(got[0], "cc_ps_3|") || !strings.Contains(got[0], "2 new message(s)") {
+	if len(got) != 1 || !strings.Contains(got[0], "cc_ps_3|") || !strings.Contains(got[0], "2 new message(s)") || !strings.Contains(got[0], "cs whatsapp read "+sagar+" ") {
 		t.Fatalf("note = %q", got)
 	}
 	// The sender's words never go into the prompt (prompt injection).
@@ -94,5 +94,24 @@ func TestUnwatch(t *testing.T) {
 	}
 	if len(ReadWatches()) != 1 {
 		t.Fatalf("left %v", ReadWatches())
+	}
+}
+
+// A chat name set by group members never reaches the command line.
+func TestReplyNoteHasNoName(t *testing.T) {
+	watchHome(t)
+	evil := "120363000000000001@g.us"
+	watchSent("cc_ps_3", "/repo", evil, "x$(touch /tmp/pwn)`id`", nil)
+	storeMessages(evil, Record{ID: "z", At: time.Now().Add(time.Second), From: "A", Text: "hi"})
+	var got string
+	old := typeInto
+	defer func() { typeInto = old }()
+	typeInto = func(_, text string) error { got = text; return nil }
+	(&Runner{Log: func(string, ...any) {}}).deliverReplies(evil)
+	if strings.ContainsAny(got, "$`") || !strings.Contains(got, evil) {
+		t.Fatalf("note = %q", got)
+	}
+	if safeJID.MatchString("1@g.us;rm -rf ~") {
+		t.Fatal("unsafe id accepted")
 	}
 }
