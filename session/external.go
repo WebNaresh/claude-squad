@@ -746,6 +746,10 @@ func (e *ExternalSession) Attach() (chan struct{}, error) {
 	target := "=" + e.Name + ":"
 	size, _ := exec.Command("tmux", "display-message", "-p", "-t", target, "#{window_width} #{window_height}").Output()
 	_ = exec.Command("tmux", "set-option", "-w", "-t", target, "window-size", "latest").Run()
+	// Full screen hides cs, and nothing said how to get back: the user closed
+	// the whole terminal (2026-12-13 13:46). Say it in tmux's bottom bar.
+	_ = exec.Command("tmux", "set-option", "-t", "="+e.Name, "status-right", " Ctrl+Q: back to cs ").Run()
+	_ = exec.Command("tmux", "set-option", "-t", "="+e.Name, "status-right-style", "bg=yellow,fg=black,bold").Run()
 	refit := func() {
 		if w, h, ok := strings.Cut(strings.TrimSpace(string(size)), " "); ok {
 			_ = exec.Command("tmux", "resize-window", "-t", target, "-x", w, "-y", h).Run()
