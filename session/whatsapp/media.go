@@ -194,21 +194,37 @@ func Transcribe(ctx context.Context, audio string) (string, error) {
 	return cleanTranscript(ctx, text), nil
 }
 
-// cleanTranscript asks the local Ollama model (the same one the draft check
-// uses) to fix words whisper misheard, e.g. "my tax is showing to them" in a
+// cleanTranscript asks a local Ollama model (cleanupModels) to fix words whisper misheard, e.g. "my tax is showing to them" in a
 // note about tasks. Nothing leaves this Mac. No model, Ollama down, or an
 // answer that isn't a light correction → whisper's text as it was.
-// Mostly-Devanagari notes are left alone: qwen2.5:7b broke correct Hindi
-// words in testing ("बंद" → "बनदर").
+// Mostly-Devanagari notes are left alone: on 8 Hindi notes qwen2.5:7b broke
+// correct words ("बंद" → "बनदर") and 14b fixed 4 words but broke 3
+// ("देता है" → "देता हूँ", "common email" → "कमन इमेल").
 func cleanTranscript(ctx context.Context, text string) string {
 	if mostlyDevanagari(text) || os.Getenv("CS_TRANSCRIPT_CLEANUP") == "off" {
 		return text
 	}
-	model := ollamaModel()
+	model := cleanupModel()
 	if model == "" {
 		return text
 	}
 	return cleanWith(ctx, model, text)
+}
+
+// cleanupModels, best first. On Rajan's 1:23 note 14b fixed all 6 "tax" →
+// "task" (17s), 7b fixed 5 (12s). Runs in the background, so 14b's extra
+// time costs nothing.
+var cleanupModels = []string{"qwen2.5:14b", "qwen2.5:7b", "llama3.1:8b", "gemma2:9b"}
+
+// cleanupModel: CS_CLEANUP_MODEL picks one (if Ollama has it), like
+// CS_WHISPER_MODEL does for whisper; else the best of cleanupModels.
+var cleanupModel = func() string {
+	if m := os.Getenv("CS_CLEANUP_MODEL"); m != "" {
+		if installedModel([]string{m}) != "" {
+			return m
+		}
+	}
+	return installedModel(cleanupModels)
 }
 
 // cleanWith runs one clean-up with the given Ollama model.
