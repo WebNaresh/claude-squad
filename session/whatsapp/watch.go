@@ -29,7 +29,7 @@ import (
 
 const (
 	watchFor   = 24 * time.Hour
-	replyQuiet = 20 * time.Second
+	replyQuiet = 8 * time.Second // 20s felt slow (user, 13 Dec 13:35); a later message is still caught by Unseen at send
 )
 
 // Watch: a tile waiting for replies in one chat.
@@ -39,9 +39,14 @@ type Watch struct {
 	Name string    `json:"name"`           // chat name, for the note
 	Sent time.Time `json:"sent"`           // last message the tile sent here
 	Seen time.Time `json:"seen,omitempty"` // newest incoming message the tile was shown
+	// Alerted: when the tile was last told about replies (it may be drafting).
+	Alerted time.Time `json:"alerted,omitempty"`
 	// Tagged: in a group, only replies from these members (user part of their
 	// id), or messages that tag or quote the user, go to the tile.
 	Tagged []string `json:"tagged,omitempty"`
+	// All: every member's messages count (a group the tile chose to follow
+	// with `cs whatsapp watch`), not just tags and replies to the user.
+	All bool `json:"all,omitempty"`
 }
 
 var watchMu sync.Mutex
@@ -119,7 +124,9 @@ func Unseen(tile, chat string) []Record {
 	}
 	var out []Record
 	for _, r := range ReadMessages(chat) {
-		if !r.FromMe && r.At.After(since) {
+		// Their new messages, and the user's own reply from the phone: the
+		// draft answers a conversation that moved on either way.
+		if (!r.FromMe || !r.ByCS) && r.At.After(since) {
 			out = append(out, r)
 		}
 	}
@@ -156,11 +163,17 @@ var (
 // onReply runs for every live incoming message after it is stored.
 func (r *Runner) onReply(cli *whatsmeow.Client, evt *events.Message, chat string) {
 	info := evt.Info
-	if info.IsFromMe || info.Timestamp.Before(r.connectedAt) {
+	if info.Timestamp.Before(r.connectedAt) {
 		return
 	}
 	w, ok := ReadWatches()[chat]
 	if !ok {
+		return
+	}
+	if info.IsFromMe {
+		if !sentByCS(chat, info.ID) {
+			r.userReplied(chat, w, info.Timestamp)
+		}
 		return
 	}
 	if info.IsGroup {
@@ -169,7 +182,7 @@ func (r *Runner) onReply(cli *whatsmeow.Client, evt *events.Message, chat string
 		if cli.Store.ID != nil {
 			me = *cli.Store.ID
 		}
-		if !forMe(ci, me, cli.Store.LID) && !tagged(w.Tagged, info) {
+		if !w.All && !forMe(ci, me, cli.Store.LID) && !tagged(w.Tagged, info) {
 			return
 		}
 	}
@@ -248,6 +261,7 @@ func (r *Runner) deliverReplies(chat string) {
 	updateWatches(func(all map[string]Watch) {
 		if x, ok := all[chat]; ok {
 			x.Seen = msgs[len(msgs)-1].At
+			x.Alerted = time.Now()
 			all[chat] = x
 		}
 	})
@@ -288,4 +302,75 @@ func Unwatch(chat, tile string) int {
 		}
 	})
 	return n
+}
+
+func sentByCS(chat, id string) bool {
+	for _, m := range ReadMessages(chat) {
+		if m.ID == id {
+			return m.ByCS
+		}
+	}
+	return false
+}
+
+// userReplied: the user answered the chat themselves (phone or WhatsApp
+// Web). Pending replies are theirs now: no alert goes out, and a tile that
+// was already told (and may be drafting) is told to drop it.
+func (r *Runner) userReplied(chat string, w Watch, at time.Time) {
+	replyMu.Lock()
+	if t := replyTimers[chat]; t != nil {
+		t.Stop()
+		delete(replyTimers, chat)
+	}
+	replyMu.Unlock()
+	updateWatches(func(all map[string]Watch) {
+		if x, ok := all[chat]; ok {
+			x.Seen = at
+			all[chat] = x
+		}
+	})
+	if w.Alerted.After(w.Sent) && safeJID.MatchString(chat) {
+		note := fmt.Sprintf("[WhatsApp] The user replied to %s themselves (from the phone) at %s. Drop any draft for that chat and send nothing unless the user asks. To see what they wrote: cs whatsapp read %s -n 5", chat, at.Local().Format("15:04"), chat)
+		if typeInto(w.Tile, note) == nil {
+			r.Log("whatsapp: user replied by hand, told tile %s to drop its draft", w.Tile)
+		}
+		return
+	}
+	r.Log("whatsapp: user replied by hand in a watched chat, no alert sent")
+}
+
+// dropDraftsAnsweredByUser: the user answered a chat by hand, so its
+// WhatsApp-window drafts (writing or ready) are dropped, not sent on top.
+func dropDraftsAnsweredByUser(chat string, cli *whatsmeow.Client) int {
+	n := 0
+	for _, d := range ReadDrafts() {
+		if d.State != "writing" && d.State != "ready" {
+			continue
+		}
+		j, err := types.ParseJID(d.JID)
+		if err != nil {
+			continue
+		}
+		key := j.ToNonAD()
+		if cli != nil && key.Server == types.HiddenUserServer && cli.Store != nil && cli.Store.LIDs != nil {
+			if pn, err := cli.Store.LIDs.GetPNForLID(context.Background(), key); err == nil && !pn.IsEmpty() {
+				key = pn.ToNonAD()
+			}
+		}
+		if key.String() == chat {
+			_ = UpdateDraft(d.ID, func(x *Draft) { x.State, x.Note = "dropped", "you replied yourself" })
+			n++
+		}
+	}
+	return n
+}
+
+// WatchChat makes tile follow chat without sending first: its replies (in a
+// group: every member's messages) come to the tile from now on, for watchFor.
+// Messages already there count as seen.
+func WatchChat(tile, dir, chat, name string) {
+	updateWatches(func(w map[string]Watch) {
+		w[chat] = Watch{Tile: tile, Dir: dir, Name: name, Sent: time.Now(), Seen: newestIncoming(chat),
+			All: strings.HasSuffix(chat, "@"+types.GroupServer)}
+	})
 }
