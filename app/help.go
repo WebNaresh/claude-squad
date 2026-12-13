@@ -69,6 +69,7 @@ func (h helpTypeGeneral) toContent() string {
 		k("A", "add another project (folder chooser)"),
 		k("X", "close this project's tab"),
 		k("R", "open a hidden project (⋯ N more: no issues, no session, no Claude for 7 days)"),
+		k("B", "WhatsApp: scan the QR once, then sessions send messages with `cs whatsapp send`"),
 		"",
 		k("Q", "quit (or ⌃Q twice)"),
 		"",
