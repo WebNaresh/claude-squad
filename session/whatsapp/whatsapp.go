@@ -1,0 +1,540 @@
+// Package whatsapp links cs to the user's WhatsApp as a linked device (like
+// WhatsApp Web, scanned once from the phone) and sends messages for Claude
+// sessions, so a message no longer needs Chrome, a contact search and typing.
+//
+// One process owns the connection: the background issue runner (`cs
+// --issues-daemon`), which keeps running when the TUI is closed. The TUI and
+// the `cs whatsapp` command talk to it through files in Dir():
+//
+//	store.db      the linked-device keys (never leaves this Mac)
+//	status.json   off | pairing (with the QR text) | linked | error
+//	pair.request  present = show a QR and link (written by the TUI)
+//	chats.json    contacts and groups, for name lookup
+//	outbox/       one JSON file per message to send, and its result
+//
+// Nothing here goes into activity.log beyond counts: message text and chat
+// names stay in Dir(). Dir() is under ~/.claude-squad, never ~/claude-config
+// (synced to the team).
+package whatsapp
+
+import (
+	"claude-squad/config"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/store/sqlstore"
+	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
+	"google.golang.org/protobuf/proto"
+	_ "modernc.org/sqlite" // pure Go SQLite: no C compiler needed
+)
+
+// Dir is where the link, status and queue live.
+func Dir() string {
+	d, err := config.GetConfigDir()
+	if err != nil {
+		d = filepath.Join(os.Getenv("HOME"), ".claude-squad")
+	}
+	return filepath.Join(d, "whatsapp")
+}
+
+// Status is what the TUI and the CLI read.
+type Status struct {
+	State   string    `json:"state"` // off | pairing | linked | error
+	Phone   string    `json:"phone,omitempty"`
+	QR      string    `json:"qr,omitempty"`
+	Error   string    `json:"error,omitempty"`
+	Updated time.Time `json:"updated"`
+}
+
+// Chat is one contact or group, for sending by name.
+type Chat struct {
+	JID   string `json:"jid"`
+	Name  string `json:"name"`
+	Group bool   `json:"group,omitempty"`
+}
+
+// Outgoing is one message waiting in the outbox.
+type Outgoing struct {
+	To   string `json:"to"`
+	Text string `json:"text"`
+}
+
+// Result is written next to an Outgoing once the runner handled it.
+type Result struct {
+	OK      bool     `json:"ok"`
+	Chat    string   `json:"chat,omitempty"`
+	Error   string   `json:"error,omitempty"`
+	Matches []string `json:"matches,omitempty"`
+}
+
+func writeJSON(path string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func readJSON(path string, v any) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, v)
+}
+
+// ReadStatus returns the runner's last status; State "off" when there is none.
+func ReadStatus() Status {
+	var s Status
+	if err := readJSON(filepath.Join(Dir(), "status.json"), &s); err != nil || s.State == "" {
+		return Status{State: "off"}
+	}
+	return s
+}
+
+func setStatus(s Status) {
+	s.Updated = time.Now()
+	_ = writeJSON(filepath.Join(Dir(), "status.json"), s)
+}
+
+// RequestPairing asks the runner to show a QR code (the TUI's ⌃Space B).
+func RequestPairing() error {
+	if err := os.MkdirAll(Dir(), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(Dir(), "pair.request"), []byte(time.Now().Format(time.RFC3339)), 0o600)
+}
+
+// CancelPairing stops showing QR codes (the QR window was closed unscanned).
+func CancelPairing() { _ = os.Remove(filepath.Join(Dir(), "pair.request")) }
+
+// RequestUnlink asks the runner to log this Mac out of WhatsApp (the same as
+// removing it under the phone's Linked devices).
+func RequestUnlink() error {
+	return os.WriteFile(filepath.Join(Dir(), "unlink.request"), nil, 0o600)
+}
+
+func pairingRequested() bool {
+	_, err := os.Stat(filepath.Join(Dir(), "pair.request"))
+	return err == nil
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+// ReadChats returns the saved contacts and groups.
+func ReadChats() []Chat {
+	var c []Chat
+	_ = readJSON(filepath.Join(Dir(), "chats.json"), &c)
+	return c
+}
+
+// FindChats returns the chats whose name contains q (any case), exact
+// matches first.
+func FindChats(chats []Chat, q string) []Chat {
+	q = strings.ToLower(strings.TrimSpace(q))
+	digits := strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, q)
+	var exact, part []Chat
+	for _, c := range chats {
+		n := strings.ToLower(c.Name)
+		user, _, _ := strings.Cut(c.JID, "@")
+		switch {
+		case n == q:
+			exact = append(exact, c)
+		case q != "" && strings.Contains(n, q):
+			part = append(part, c)
+		case len(digits) >= 5 && len(digits) == len(strings.TrimLeft(q, "+ ")) && strings.Contains(user, digits):
+			part = append(part, c) // part of a phone number
+		}
+	}
+	if len(exact) > 0 {
+		return exact
+	}
+	return part
+}
+
+// resolve turns "to" into one chat: a phone number (digits, + and spaces),
+// a JID, or a contact/group name that matches exactly one chat.
+func resolve(chats []Chat, to string) (types.JID, string, []string, error) {
+	to = strings.TrimSpace(to)
+	if strings.Contains(to, "@") {
+		j, err := types.ParseJID(to)
+		return j, to, nil, err
+	}
+	digits := strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		if r == '+' || r == ' ' || r == '-' {
+			return -1
+		}
+		return 'x'
+	}, to)
+	if digits != "" && !strings.Contains(digits, "x") && len(digits) >= 10 {
+		return types.NewJID(digits, types.DefaultUserServer), "+" + digits, nil, nil
+	}
+	found := FindChats(chats, to)
+	if len(found) == 1 {
+		j, err := types.ParseJID(found[0].JID)
+		return j, found[0].Name, nil, err
+	}
+	var names []string
+	for i, c := range found {
+		if i == 8 {
+			names = append(names, fmt.Sprintf("… %d more", len(found)-8))
+			break
+		}
+		kind := "contact"
+		if c.Group {
+			kind = "group"
+		}
+		names = append(names, c.Name+" ("+kind+")")
+	}
+	if len(found) == 0 {
+		return types.JID{}, "", nil, fmt.Errorf("no contact or group named %q", to)
+	}
+	return types.JID{}, "", names, fmt.Errorf("%q matches %d chats: give the full name", to, len(found))
+}
+
+// Queue puts a message in the outbox and waits up to wait for the runner to
+// send it.
+func Queue(to, text string, wait time.Duration) (Result, error) {
+	if strings.TrimSpace(text) == "" {
+		return Result{}, fmt.Errorf("empty message")
+	}
+	if st := ReadStatus(); st.State != "linked" {
+		return Result{}, fmt.Errorf("WhatsApp is not linked to cs (%s): press Ctrl+Space then B in cs and scan the QR", st.State)
+	}
+	out := filepath.Join(Dir(), "outbox")
+	if err := os.MkdirAll(out, 0o700); err != nil {
+		return Result{}, err
+	}
+	id := fmt.Sprintf("%d", time.Now().UnixNano())
+	if err := writeJSON(filepath.Join(out, id+".json"), Outgoing{To: to, Text: text}); err != nil {
+		return Result{}, err
+	}
+	done := filepath.Join(out, id+".result")
+	for end := time.Now().Add(wait); time.Now().Before(end); time.Sleep(300 * time.Millisecond) {
+		var r Result
+		if err := readJSON(done, &r); err == nil {
+			_ = os.Remove(done)
+			return r, nil
+		}
+	}
+	// Not handled in time: take it back so it can't go out later unseen.
+	if os.Remove(filepath.Join(out, id+".json")) == nil {
+		return Result{}, fmt.Errorf("the background runner didn't pick the message up in %s; nothing was sent", wait)
+	}
+	return Result{}, fmt.Errorf("sending is taking long; check `cs whatsapp status` before sending again")
+}
+
+// Runner owns the WhatsApp connection inside the issue runner.
+type Runner struct {
+	Log    func(format string, args ...any)
+	Claude string // the claude binary that writes drafts
+
+	connectedAt time.Time // messages older than this are history, never answered
+
+	mu        sync.Mutex
+	container *sqlstore.Container
+	client    *whatsmeow.Client
+	pairing   bool
+	chatsAt   time.Time
+}
+
+// Run keeps WhatsApp linked and sends what's queued until stop closes.
+func (r *Runner) Run(stop <-chan struct{}) {
+	if err := os.MkdirAll(filepath.Join(Dir(), "outbox"), 0o700); err != nil {
+		r.Log("whatsapp: %v", err)
+		return
+	}
+	defer r.close()
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		r.step()
+		select {
+		case <-stop:
+			return
+		case <-t.C:
+		}
+	}
+}
+
+func (r *Runner) close() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.client != nil {
+		r.client.Disconnect()
+	}
+	if r.container != nil {
+		_ = r.container.Close()
+	}
+}
+
+func (r *Runner) step() {
+	ctx := context.Background()
+	r.mu.Lock()
+	if r.container == nil {
+		c, err := sqlstore.New(ctx, "sqlite", "file:"+filepath.Join(Dir(), "store.db")+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)", nil)
+		if err != nil {
+			r.mu.Unlock()
+			setStatus(Status{State: "error", Error: err.Error()})
+			return
+		}
+		r.container = c
+	}
+	cli, pairing := r.client, r.pairing
+	r.mu.Unlock()
+
+	if cli == nil {
+		dev, err := r.container.GetFirstDevice(ctx)
+		if err != nil {
+			setStatus(Status{State: "error", Error: err.Error()})
+			return
+		}
+		cli = whatsmeow.NewClient(dev, nil)
+		cli.AddEventHandler(r.onEvent)
+		if dev.ID == nil {
+			if !pairingRequested() {
+				if ReadStatus().State != "off" {
+					setStatus(Status{State: "off"})
+				}
+				return
+			}
+			r.startPairing(cli)
+			return
+		}
+		r.connectedAt = time.Now()
+		if err := cli.Connect(); err != nil {
+			setStatus(Status{State: "error", Error: err.Error()})
+			return
+		}
+		r.mu.Lock()
+		r.client = cli
+		r.mu.Unlock()
+		setStatus(Status{State: "linked", Phone: "+" + dev.ID.User})
+		r.Log("whatsapp: linked device connected")
+		return
+	}
+	if pairing {
+		if !pairingRequested() { // QR window closed unscanned
+			cli.Disconnect()
+			r.mu.Lock()
+			r.client, r.pairing = nil, false
+			r.mu.Unlock()
+			setStatus(Status{State: "off"})
+		}
+		return
+	}
+	if f := filepath.Join(Dir(), "unlink.request"); fileExists(f) {
+		_ = os.Remove(f)
+		lctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		err := cli.Logout(lctx) // also deletes the device keys from store.db
+		cancel()
+		r.mu.Lock()
+		r.client = nil
+		r.mu.Unlock()
+		cli.Disconnect()
+		_ = os.Remove(filepath.Join(Dir(), "chats.json"))
+		st := Status{State: "off"}
+		if err != nil {
+			st.Error = "unlink: " + err.Error() + " (remove cs under the phone's Linked devices)"
+		}
+		setStatus(st)
+		r.Log("whatsapp: unlinked from cs")
+		return
+	}
+	if cli.IsLoggedIn() {
+		if time.Since(r.chatsAt) > 10*time.Minute {
+			r.saveChats(ctx, cli)
+		}
+		r.sendQueued(ctx, cli)
+	}
+}
+
+func (r *Runner) startPairing(cli *whatsmeow.Client) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	qr, err := cli.GetQRChannel(ctx)
+	if err != nil {
+		cancel()
+		setStatus(Status{State: "error", Error: err.Error()})
+		return
+	}
+	if err := cli.Connect(); err != nil {
+		cancel()
+		setStatus(Status{State: "error", Error: err.Error()})
+		return
+	}
+	r.mu.Lock()
+	r.client, r.pairing = cli, true
+	r.mu.Unlock()
+	r.Log("whatsapp: showing QR to link")
+	go func() {
+		defer cancel()
+		for item := range qr {
+			switch {
+			case item.Event == "code":
+				setStatus(Status{State: "pairing", QR: item.Code})
+			case item == whatsmeow.QRChannelSuccess:
+				r.connectedAt = time.Now()
+				CancelPairing()
+				r.mu.Lock()
+				r.pairing = false
+				r.mu.Unlock()
+				phone := ""
+				if cli.Store.ID != nil {
+					phone = "+" + cli.Store.ID.User
+				}
+				setStatus(Status{State: "linked", Phone: phone})
+				r.Log("whatsapp: linked")
+				return
+			default:
+				CancelPairing()
+				cli.Disconnect()
+				r.mu.Lock()
+				r.client, r.pairing = nil, false
+				r.mu.Unlock()
+				msg := item.Event
+				if item.Error != nil {
+					msg = item.Error.Error()
+				}
+				setStatus(Status{State: "off", Error: "QR not scanned (" + msg + "): open it again to get a new one"})
+				r.Log("whatsapp: linking stopped: %s", item.Event)
+				return
+			}
+		}
+	}()
+}
+
+func (r *Runner) onEvent(evt any) {
+	switch e := evt.(type) {
+	case *events.Message:
+		r.mu.Lock()
+		cli, pairing := r.client, r.pairing
+		r.mu.Unlock()
+		if cli != nil && !pairing {
+			r.recordMessage(cli, e)
+			r.onMessage(cli, e)
+		}
+	case *events.HistorySync:
+		r.mu.Lock()
+		cli := r.client
+		r.mu.Unlock()
+		if cli != nil {
+			r.onHistory(cli, e)
+		}
+	case *events.LoggedOut:
+		// Removed from the phone's Linked devices.
+		r.mu.Lock()
+		if r.client != nil {
+			r.client.Disconnect()
+		}
+		r.client = nil
+		r.mu.Unlock()
+		setStatus(Status{State: "off", Error: "unlinked from the phone"})
+		r.Log("whatsapp: unlinked from the phone")
+	}
+}
+
+func (r *Runner) saveChats(ctx context.Context, cli *whatsmeow.Client) {
+	r.chatsAt = time.Now()
+	var chats []Chat
+	if contacts, err := cli.Store.Contacts.GetAllContacts(ctx); err == nil {
+		saveContactNames(ctx, cli, contacts)
+		for jid, c := range contacts {
+			name := c.FullName
+			if name == "" {
+				name = c.BusinessName
+			}
+			if name == "" {
+				name = c.PushName
+			}
+			if name == "" || jid.Server != types.DefaultUserServer {
+				continue
+			}
+			chats = append(chats, Chat{JID: jid.String(), Name: name})
+		}
+	}
+	if groups, err := cli.GetJoinedGroups(ctx); err == nil {
+		for _, g := range groups {
+			chats = append(chats, Chat{JID: g.JID.String(), Name: g.Name, Group: true})
+		}
+	}
+	if len(chats) == 0 {
+		return
+	}
+	have := map[string]bool{}
+	for _, c := range chats {
+		have[c.JID] = true
+	}
+	for _, c := range ReadChats() { // names learnt from messages (onHistory)
+		if !have[c.JID] {
+			chats = append(chats, c)
+		}
+	}
+	sort.Slice(chats, func(i, j int) bool { return chats[i].Name < chats[j].Name })
+	_ = writeJSON(filepath.Join(Dir(), "chats.json"), chats)
+}
+
+// sentAt spaces out sends: one message per 3s at most, so a stuck loop in
+// some session can't flood a chat (WhatsApp bans numbers that burst).
+var sentAt time.Time
+
+func (r *Runner) sendQueued(ctx context.Context, cli *whatsmeow.Client) {
+	out := filepath.Join(Dir(), "outbox")
+	files, _ := filepath.Glob(filepath.Join(out, "*.json"))
+	sort.Strings(files)
+	for _, f := range files {
+		if time.Since(sentAt) < 3*time.Second {
+			return
+		}
+		var m Outgoing
+		if err := readJSON(f, &m); err != nil {
+			continue
+		}
+		// Taken off the queue first: a crash mid-send never sends it twice.
+		if os.Remove(f) != nil {
+			continue // the sender took it back (timed out)
+		}
+		res := strings.TrimSuffix(f, ".json") + ".result"
+		jid, name, matches, err := resolve(ReadChats(), m.To)
+		if err != nil {
+			_ = writeJSON(res, Result{Error: err.Error(), Matches: matches})
+			continue
+		}
+		sctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		resp, err := cli.SendMessage(sctx, jid, &waE2E.Message{Conversation: proto.String(m.Text)})
+		cancel()
+		sentAt = time.Now()
+		if err != nil {
+			_ = writeJSON(res, Result{Error: err.Error(), Chat: name})
+			r.Log("whatsapp: send failed")
+			continue
+		}
+		storeMessages(jid.ToNonAD().String(), Record{ID: resp.ID, At: time.Now(), From: "me", FromMe: true, Text: m.Text})
+		_ = writeJSON(res, Result{OK: true, Chat: name})
+		r.Log("whatsapp: sent a message (%d chars)", len([]rune(m.Text)))
+	}
+}
