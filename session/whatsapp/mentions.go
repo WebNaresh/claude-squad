@@ -8,6 +8,7 @@ package whatsapp
 
 import (
 	"context"
+	"regexp"
 	"sort"
 	"strings"
 	"unicode"
@@ -122,4 +123,17 @@ func mentionText(text string, members []member) (string, []string, []string) {
 		}
 	}
 	return b.String(), mentioned, names
+}
+
+var inlinePoint = regexp.MustCompile(`(^|[\s.:])(\(?[a-e1-9]\)|[1-9]\.)\s`)
+
+// InlineList: a long message whose 2+ points (a) b) / 1) 2) / 1. 2.) sit
+// inside one paragraph instead of on their own lines.
+func InlineList(text string) bool {
+	for _, para := range strings.Split(text, "\n") {
+		if len(para) > 160 && len(inlinePoint.FindAllString(para, -1)) >= 2 {
+			return true
+		}
+	}
+	return false
 }
