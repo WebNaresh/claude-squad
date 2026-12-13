@@ -24,6 +24,10 @@ var whatsappCmd = &cobra.Command{
 		"transcribe <audio file>: a voice note saved from WhatsApp as text (whisper on this Mac; a Hindi note goes to Sarvam when a key is set, see status). Voice notes that arrive while linked are transcribed by themselves and shown by read.\n" +
 		"react --to <chat> [--emoji 👍] [--id <id>]: react to their latest message instead of replying (👍 🙏 🎉 👏 ✅ only, never ❤️).\n" +
 		"watch <name|number>: this Claude tile follows that chat without sending first (a group: every member's messages).\n" +
+		"edit --to <chat> [--id] --text <new>: change your message (latest by default; WhatsApp allows ~15 min).\n" +
+		"delete --to <chat> [--id] --confirm: delete your message for everyone.\n" +
+		"send-file --to <chat> --file <path> [--text caption]: send a photo (jpg/png/webp) or any file as a document.\n" +
+		"history [name|number] [-n 20]: what cs sent there, and from which Claude session (tile, session id, project).\n" +
 		"watching: chats whose replies go to a Claude tile. unwatch <name|number>: stop that (no name, inside a tile: all of its chats).\n" +
 		"unlink: log cs out of WhatsApp (Ctrl+Space B links it again).",
 	Args: cobra.MinimumNArgs(1),
@@ -122,6 +126,91 @@ var whatsappCmd = &cobra.Command{
 				emoji = "removed the reaction"
 			}
 			fmt.Printf("reacted %s to %s's %s message in %s: %q\n", emoji, whatsapp.DisplayFrom(target.From, whatsapp.ReadNames()), target.At.Local().Format("15:04"), name, target.Text)
+		case "edit", "delete":
+			// Your own message: --id, or your latest one in that chat.
+			to, _ := cmd.Flags().GetString("to")
+			id, _ := cmd.Flags().GetString("id")
+			if to == "" {
+				return fmt.Errorf("usage: cs whatsapp %s --to <chat> [--id <message id>] %s", args[0], map[bool]string{true: "--text <new text>", false: "--confirm"}[args[0] == "edit"])
+			}
+			jid, name, err := whatsapp.ResolveChat(to)
+			if err != nil {
+				return err
+			}
+			var target *whatsapp.Record
+			recs := whatsapp.ReadMessages(jid)
+			for i := len(recs) - 1; i >= 0; i-- {
+				if recs[i].FromMe && (id == "" || recs[i].ID == id) {
+					target = &recs[i]
+					break
+				}
+			}
+			if target == nil {
+				return fmt.Errorf("no message of yours stored in %s (cs whatsapp read %q --ids lists them)", name, to)
+			}
+			var res whatsapp.Result
+			if args[0] == "edit" {
+				text, _ := cmd.Flags().GetString("text")
+				if time.Since(target.At) > 15*time.Minute {
+					return fmt.Errorf("that message is from %s: WhatsApp only edits messages for about 15 minutes. Send a correction instead", target.At.Local().Format("15:04"))
+				}
+				if whatsapp.InlineList(text) {
+					return fmt.Errorf("not edited: several points in one paragraph; put each on its own numbered line")
+				}
+				if whatsapp.TooLong(text) {
+					return fmt.Errorf("not edited: %d characters is more than a person types (max %d)", len([]rune(text)), whatsapp.MaxHumanLen)
+				}
+				res, err = whatsapp.QueueEdit(jid, target.ID, text, 30*time.Second)
+			} else {
+				if ok, _ := cmd.Flags().GetBool("confirm"); !ok {
+					return fmt.Errorf("deleting for everyone can't be undone: add --confirm after the user said yes (message %s: %q)", target.At.Local().Format("15:04"), target.Text)
+				}
+				res, err = whatsapp.QueueDelete(jid, target.ID, 30*time.Second)
+			}
+			if err != nil {
+				return err
+			}
+			if !res.OK {
+				return fmt.Errorf("not done: %s", res.Error)
+			}
+			fmt.Printf("%s: your %s message in %s (%q)\n", map[bool]string{true: "edited", false: "deleted for everyone"}[args[0] == "edit"], target.At.Local().Format("15:04"), name, target.Text)
+		case "send-file":
+			to, _ := cmd.Flags().GetString("to")
+			file, _ := cmd.Flags().GetString("file")
+			caption, _ := cmd.Flags().GetString("text")
+			if to == "" || file == "" {
+				return fmt.Errorf("usage: cs whatsapp send-file --to <chat> --file <path> [--text caption]")
+			}
+			res, err := whatsapp.QueueFile(to, file, caption, 2*time.Minute+10*time.Second)
+			if err != nil {
+				return err
+			}
+			if !res.OK {
+				return fmt.Errorf("not sent: %s", res.Error)
+			}
+			fmt.Printf("sent %s to %s\n", file, res.Chat)
+		case "history":
+			// Who sent what, from which Claude session (sent log).
+			q := strings.Join(args[1:], " ")
+			chat := ""
+			if q != "" {
+				jid, _, err := whatsapp.ResolveChat(q)
+				if err != nil {
+					return err
+				}
+				chat = jid
+			}
+			n, _ := cmd.Flags().GetInt("n")
+			log := whatsapp.SentLog(chat)
+			if len(log) == 0 {
+				return fmt.Errorf("nothing sent through cs there yet (the log starts 13 Dec 2026 15:00)")
+			}
+			if len(log) > n {
+				log = log[len(log)-n:]
+			}
+			for _, e := range log {
+				fmt.Printf("%s  %s  %s: %s\n      from %s\n", e.At.Local().Format("02 Jan 15:04"), e.Kind, e.Name, strings.ReplaceAll(e.Text, "\n", " / "), e.SessionLine())
+			}
 		case "watch":
 			q := strings.Join(args[1:], " ")
 			if q == "" {
@@ -187,6 +276,11 @@ var whatsappCmd = &cobra.Command{
 			if to == "" || text == "" {
 				return fmt.Errorf("usage: cs whatsapp send --to <name|number> --text <message>")
 			}
+			// Longer than a person types on a phone: it reads as AI (user,
+			// 13 Dec 15:40: a 1,100-character brief to Prajakta).
+			if force, _ := cmd.Flags().GetBool("force"); !force && whatsapp.TooLong(text) {
+				return fmt.Errorf("not sent: %d characters is more than a person types on WhatsApp (max %d). Say the one thing that matters now, split the rest into 2-3 short messages, or put the detail in a file (send-file) / offer a call (--force sends it as is)", len([]rune(text)), whatsapp.MaxHumanLen)
+			}
 			// Several points crammed into one paragraph ("a) … b) … c) …"):
 			// unreadable on a phone (user, 13 Dec 14:22). Ask for line breaks.
 			if force, _ := cmd.Flags().GetBool("force"); !force && whatsapp.InlineList(text) {
@@ -250,7 +344,7 @@ var whatsappCmd = &cobra.Command{
 				fmt.Println("no @mention made: no single group member matched the name after @ (it went as plain text)")
 			}
 		default:
-			return fmt.Errorf("unknown: %s (status|chats|read|send|react|transcribe|watch|watching|unwatch|unlink)", args[0])
+			return fmt.Errorf("unknown: %s (status|chats|read|send|send-file|edit|delete|react|history|transcribe|watch|watching|unwatch|unlink)", args[0])
 		}
 		return nil
 	},
@@ -264,6 +358,8 @@ func init() {
 	whatsappCmd.Flags().String("id", "", "react: the message id (default: their latest message)")
 	whatsappCmd.Flags().String("reply-to", "", "send: quote a message, like WhatsApp's Reply: latest (their newest) or a message id")
 	whatsappCmd.Flags().Bool("ids", false, "read: show each message's id (for --reply-to / react --id)")
+	whatsappCmd.Flags().String("file", "", "send-file: the photo or document to send")
+	whatsappCmd.Flags().Bool("confirm", false, "delete: the user said yes (deleting for everyone can't be undone)")
 	whatsappCmd.Flags().Bool("force", false, "send: even if new messages arrived since you last read the chat")
 	rootCmd.AddCommand(whatsappCmd)
 }
