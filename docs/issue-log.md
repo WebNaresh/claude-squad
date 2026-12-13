@@ -750,3 +750,16 @@ Entry format: what the user saw → cause → fix → guard (test or log line) �
 
 - **Seen:** Shekhar wrote "@Naresh Bhosale Invited to chat" in PracticeStacks Team; the session answered with a plain message, not a WhatsApp Reply to his. Three tiles follow that group, but cs kept one tile per chat (the latest sender took the group over).
 - **Fix:** `send --reply-to latest|<id>` quotes the message (ContextInfo stanza id + quoted text + participant; in groups the sender is found by stored id or by name among members); `read --ids` shows ids. Watches are now per chat and tile; each incoming message is routed to ONE tile (`route`): the tile whose message it quotes, else the tile that tagged its sender, else (tags/quotes the user, a followed group, or a direct chat) the tile that wrote there last. Records keep `Tile` (cs-sent) and `For` (routed to). The alert lists the message ids and asks for a reply with `--reply-to`. Old watches.json entries are read as before. Guards: `TestRouteOneTile`, updated watch tests. Live: a quoted reply to the user's own chat.
+
+## No record of which session messaged whom; Marathi answered in Hindi (2026-12-13 15:00)
+
+- **Asked:** log every WhatsApp send with its session, so a later "reply to him" picks up that session's context. Sagar's 15:00 screenshot reached no tile: the 13:00 message predates watching and its tile (#3892) was closed.
+- **Built:** `~/.claude-squad/whatsapp/sent.jsonl` gets every message/reply/reaction cs sends: chat, name, text (200 chars), tile, Claude session id, folder. `cs whatsapp history [chat]` prints it. A reply in a chat nobody follows goes back to the tile that wrote there in the last 7 days if it's still open (`adoptFromLog`, before the message is stored so photos are saved too). Guard: `TestAdoptFromLog`.
+- **Language:** Prajakta wrote "Chat gpt wali ahe ge" (Marathi in English letters) and got Hindi back. The doc, skill and draft prompt now say: detect the real language even when romanized (ahe/ge/kay/la/zala = Marathi) and answer in it the same way.
+
+## Sessions couldn't edit, unsend or attach (2026-12-13 15:37)
+
+- **Asked:** edit a sent WhatsApp message like the phone's Edit, and "dig out" what else WhatsApp can do.
+- **Built (`session/whatsapp/actions.go`):** `cs whatsapp edit` (own latest message or `--id`; refused after 15 min, WhatsApp's window is 20), `delete --confirm` (delete for everyone; refused without --confirm, shows the message), `send-file` (jpg/png/webp as a photo, anything else as a document, ≤64 MB, caption). All go through the runner, update the stored line ("(edited)", "[deleted for everyone]") and the sent log. Live in the user's own chat: photo sent, text edited, delete refused then done.
+- **Not built:** pin (whatsmeow has no builder), star (phone-local), forward (send-file + text covers it).
+- **Came back (13 Dec 15:40): messages too long to be typed.** A 1,100-character video brief to Prajakta ("as a human I can't type this big"). `send` and `edit` now refuse more than 450 characters (`TooLong`, links not counted; the developer's own longest work messages are ~350), suggesting 2–3 short messages, a file or a call; `--force` overrides. Doc, skill and draft prompt say the same. Guard: `TestTooLong`.
