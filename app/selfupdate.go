@@ -3,6 +3,8 @@ package app
 import (
 	"claude-squad/config"
 	"claude-squad/log"
+	"crypto/sha256"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -100,6 +102,14 @@ func (u *updater) checkCmd() tea.Cmd {
 			u.built = newest
 			return updateCheckMsg{}
 		}
+		// Same build as the installed one (a comment or doc edit): keep the
+		// file, since a new file restarts every cs and the issue runner.
+		sum := fileSum(tmp)
+		if old, _ := os.ReadFile(u.bin + ".sum"); sum != "" && strings.TrimSpace(string(old)) == sum {
+			_ = os.Remove(tmp)
+			u.built = newest
+			return updateCheckMsg{}
+		}
 		// Same signature every build, or macOS forgets its privacy choices.
 		if out, err := exec.Command(filepath.Join(u.src, "scripts", "cs-sign"), tmp).CombinedOutput(); err != nil {
 			logEvent("self-update: signing skipped: %v %s", err, firstLineOf(string(out)))
@@ -109,9 +119,20 @@ func (u *updater) checkCmd() tea.Cmd {
 			u.built = newest
 			return updateCheckMsg{}
 		}
+		_ = os.WriteFile(u.bin+".sum", []byte(sum+"\n"), 0o644)
 		logEvent("self-update: built in %s", time.Since(started).Round(time.Millisecond))
 		return updateReadyMsg{}
 	}
+}
+
+// fileSum is the sha256 of an unsigned build; ~/.local/bin/cs writes the
+// same value to cs-fork.sum, so both skip installing an unchanged build.
+func fileSum(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(b))
 }
 
 func firstLineOf(s string) string {
