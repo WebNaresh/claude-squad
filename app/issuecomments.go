@@ -294,6 +294,7 @@ func tileStarted(name string) time.Time {
 // typeInto pastes a multi-line message into a tile and sends it. Bracketed
 // paste keeps the lines from submitting one by one.
 func typeInto(target, text string) error {
+	session.LeaveCopyMode("=" + target + ":") // scrolled up: the paste would be lost
 	load := exec.Command("tmux", "load-buffer", "-b", "cs-comment", "-")
 	load.Stdin = strings.NewReader(text)
 	if err := load.Run(); err != nil {
