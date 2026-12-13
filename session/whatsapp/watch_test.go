@@ -49,12 +49,14 @@ func TestDeliverReplies(t *testing.T) {
 	storeMessages(sagar,
 		Record{ID: "b", At: now.Add(time.Second), From: "Sagar", Text: "Its sorted now"},
 		Record{ID: "c", At: now.Add(2 * time.Second), From: "Sagar", Text: "Kal afternoon me"})
+	setRecordFor(sagar, "b", "cc_ps_3")
+	setRecordFor(sagar, "c", "cc_ps_3")
 	var got []string
 	old := typeInto
 	defer func() { typeInto = old }()
 	typeInto = func(tile, text string) error { got = append(got, tile+"|"+text); return nil }
 	r := &Runner{Log: func(string, ...any) {}}
-	r.deliverReplies(sagar)
+	r.deliverReplies(sagar, "cc_ps_3")
 	if len(got) != 1 || !strings.Contains(got[0], "cc_ps_3|") || !strings.Contains(got[0], "2 new message(s)") || !strings.Contains(got[0], "cs whatsapp read "+sagar+" ") {
 		t.Fatalf("note = %q", got)
 	}
@@ -62,14 +64,14 @@ func TestDeliverReplies(t *testing.T) {
 	if strings.Contains(got[0], "Its sorted now") {
 		t.Fatalf("message text pasted into the tile: %q", got[0])
 	}
-	r.deliverReplies(sagar) // nothing new: no second note
+	r.deliverReplies(sagar, "cc_ps_3") // nothing new: no second note
 	if len(got) != 1 {
 		t.Fatalf("delivered twice")
 	}
-	storeMessages(sagar, Record{ID: "d", At: now.Add(3 * time.Second), From: "Sagar", Text: "thanks"})
+	storeMessages(sagar, Record{ID: "d", At: now.Add(3 * time.Second), From: "Sagar", Text: "thanks", For: "cc_ps_3"})
 	typeInto = func(string, string) error { return errors.New("no tile") }
 	r.Claude = "/nonexistent-claude"
-	r.deliverReplies(sagar)
+	r.deliverReplies(sagar, "cc_ps_3")
 	found := false
 	for _, d := range ReadDrafts() {
 		if d.ID == "d" && d.Project == "/repo" {
@@ -102,12 +104,12 @@ func TestReplyNoteHasNoName(t *testing.T) {
 	watchHome(t)
 	evil := "120363000000000001@g.us"
 	watchSent("cc_ps_3", "/repo", evil, "x$(touch /tmp/pwn)`id`", nil)
-	storeMessages(evil, Record{ID: "z", At: time.Now().Add(time.Second), From: "A", Text: "hi"})
+	storeMessages(evil, Record{ID: "z", At: time.Now().Add(time.Second), From: "A", Text: "hi", For: "cc_ps_3"})
 	var got string
 	old := typeInto
 	defer func() { typeInto = old }()
 	typeInto = func(_, text string) error { got = text; return nil }
-	(&Runner{Log: func(string, ...any) {}}).deliverReplies(evil)
+	(&Runner{Log: func(string, ...any) {}}).deliverReplies(evil, "cc_ps_3")
 	if strings.ContainsAny(got, "$`") || !strings.Contains(got, evil) {
 		t.Fatalf("note = %q", got)
 	}
@@ -122,20 +124,20 @@ func TestUserRepliedByHand(t *testing.T) {
 	watchHome(t)
 	watchSent("cc_ps", "/r", sagar, "Rajan", nil)
 	now := time.Now()
-	storeMessages(sagar, Record{ID: "q", At: now.Add(time.Second), From: "Rajan", Text: "Which AI?"})
+	storeMessages(sagar, Record{ID: "q", At: now.Add(time.Second), From: "Rajan", Text: "Which AI?", For: "cc_ps"})
 	var notes []string
 	old := typeInto
 	defer func() { typeInto = old }()
 	typeInto = func(_, text string) error { notes = append(notes, text); return nil }
 	r := &Runner{Log: func(string, ...any) {}}
-	r.deliverReplies(sagar) // tile alerted, drafting
+	r.deliverReplies(sagar, "cc_ps") // tile alerted, drafting
 	MarkSeen("cc_ps", sagar)
 	mine := Record{ID: "m", At: now.Add(2 * time.Second), From: "me", FromMe: true, Text: "i builded one for me sir"}
 	storeMessages(sagar, mine)
 	if n := len(Unseen("cc_ps", sagar)); n != 1 {
 		t.Fatalf("own phone reply not unseen: %d", n)
 	}
-	r.userReplied(sagar, ReadWatches()[sagar], mine.At)
+	r.userReplied(sagar, Record{}, mine.At)
 	if len(notes) != 2 || !strings.Contains(notes[1], "replied") || !strings.Contains(notes[1], "Drop any draft") {
 		t.Fatalf("notes = %q", notes)
 	}
@@ -165,8 +167,42 @@ func TestWatchChatGroupAll(t *testing.T) {
 	g := "120363000000000002@g.us"
 	storeMessages(g, Record{ID: "old", At: time.Now().Add(-time.Minute), From: "Siddhi", Text: "before"})
 	WatchChat("cc_blog", "/r", g, "PracticeStacks Marketing")
-	w := ReadWatches()[g]
+	w, _ := getWatch(g, "cc_blog")
 	if !w.All || w.Tile != "cc_blog" || len(Unseen("cc_blog", g)) != 0 {
 		t.Fatalf("watch = %+v", w)
+	}
+}
+
+// Three tiles in one group: each message goes to one tile only.
+func TestRouteOneTile(t *testing.T) {
+	now := time.Now()
+	ws := []Watch{ // most recent sender first
+		{Chat: "g", Tile: "billing", Sent: now},
+		{Chat: "g", Tile: "blog", Sent: now.Add(-time.Minute), Tagged: []string{"111"}},
+		{Chat: "g", Tile: "demo", Sent: now.Add(-2 * time.Minute)},
+	}
+	cases := []struct {
+		name    string
+		quoted  Record
+		sender  string
+		forUser bool
+		want    string
+	}{
+		{"quotes demo's message", Record{ByCS: true, Tile: "demo"}, "999", false, "demo"},
+		{"from someone blog tagged", Record{}, "111", false, "blog"},
+		{"tags the user, no quote", Record{}, "999", true, "billing"},
+		{"group chatter for nobody", Record{}, "999", false, ""},
+	}
+	for _, c := range cases {
+		if got := route(ws, c.quoted, []string{c.sender}, c.forUser, true); got != c.want {
+			t.Errorf("%s: got %q want %q", c.name, got, c.want)
+		}
+	}
+	// Two tiles follow the same chat: both watches are kept.
+	watchHome(t)
+	watchSent("billing", "/r", "120@g.us", "Team", nil)
+	watchSent("blog", "/r", "120@g.us", "Team", nil)
+	if n := len(WatchesOf("120@g.us")); n != 2 {
+		t.Fatalf("watches = %d, want 2", n)
 	}
 }
