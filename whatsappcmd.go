@@ -35,6 +35,7 @@ var whatsappCmd = &cobra.Command{
 				line += " · " + st.Error
 			}
 			fmt.Println(line)
+			fmt.Println(whatsapp.VoiceSetup())
 			if st.State != "linked" {
 				fmt.Println("link it: press Ctrl+Space then B in cs and scan the QR with WhatsApp → Linked devices")
 			}
