@@ -1,10 +1,15 @@
 package app
 
 import (
+	"claude-squad/config"
 	"claude-squad/session"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"testing"
 	"time"
 )
 
@@ -455,7 +460,44 @@ var (
 // /login belongs to that account, not to whoever is current now; crediting the
 // current one marked `main` limited until 18:00 on 2026-11-23 when it was 12:30.
 // A notice first seen after a cs restart counts as the current account's.
-var limitOwner = map[string]string{}
+// Kept on disk: cs restarts on every build, and a restart that forgot it
+// blamed the new account for the old one's notice (2026-12-13 13:04: the
+// switch to "second" was followed by "second limited until 13:30").
+var limitOwner = loadLimitOwners()
+
+func limitOwnersFile() string {
+	if testing.Testing() {
+		return "" // tests never read or write the user's real file
+	}
+	dir, err := config.GetConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "limit-owners.json")
+}
+
+func loadLimitOwners() map[string]string {
+	m := map[string]string{}
+	if f := limitOwnersFile(); f == "" {
+		return m
+	} else if b, err := os.ReadFile(f); err == nil {
+		_ = json.Unmarshal(b, &m)
+	}
+	for k := range m { // "acct|<reset time>": drop day-old ones
+		if t, err := time.Parse(time.RFC3339, strings.TrimPrefix(k, "acct|")); err == nil && time.Since(t) > 24*time.Hour {
+			delete(m, k)
+		}
+	}
+	return m
+}
+
+func saveLimitOwners() {
+	if f := limitOwnersFile(); f != "" {
+		if b, err := json.Marshal(limitOwner); err == nil {
+			_ = os.WriteFile(f, b, 0o600)
+		}
+	}
+}
 
 // switchedOnLimit switches Claude to the next saved account once per limit
 // (all tiles share one login, so the first tile to see it does the switch).
@@ -471,23 +513,25 @@ func switchedOnLimit(at, now time.Time, done map[string]bool) bool {
 	if !seen {
 		owner = cur
 		limitOwner[gk] = owner
+		saveLimitOwners()
 	}
 	session.MarkAccountLimited(owner, at)
+	logEvent("account: %s marked limited until %s", accountName(owner), at.Format("15:04"))
 	if owner != cur {
 		// Old account's notice, left on the screen: already moved on.
-		logEvent("daemon: limit until %s was the previous account's; not switching", at.Format("15:04"))
+		logEvent("account: limit until %s was the previous account's; not switching", at.Format("15:04"))
 		return false
 	}
 	next, ok := session.NextAccount(now)
 	if !ok {
-		logEvent("daemon: usage limit until %s and no other saved account has room (cs account add <name>)", at.Format("15:04"))
+		logEvent("account: usage limit until %s and no other saved account has room (cs account add <name>)", at.Format("15:04"))
 		return false
 	}
 	if err := useAccount(next.Name); err != nil {
-		logEvent("daemon: switch to account %s failed: %v", next.Name, err)
+		logEvent("account: switch to account %s failed: %v", next.Name, err)
 		return false
 	}
-	logEvent("daemon: usage limit until %s, switched to account %s", at.Format("15:04"), next.Name)
+	logEvent("account: usage limit until %s, switched to account %s", at.Format("15:04"), next.Name)
 	chromeFollowsAccount("switched account")
 	done[gk+"|ok"] = true
 	return true
@@ -499,6 +543,8 @@ func noteLimitSeen(at time.Time) {
 	gk := "acct|" + at.Format(time.RFC3339)
 	if _, ok := limitOwner[gk]; !ok {
 		limitOwner[gk] = session.CurrentAccountUUID()
+		saveLimitOwners()
+		logEvent("account: limit notice until %s first seen, counted against %s", at.Format("15:04"), accountName(limitOwner[gk]))
 	}
 }
 
@@ -543,4 +589,34 @@ func ReloadTilesAfterChrome(result string) int {
 		time.Sleep(1500 * time.Millisecond)
 	}
 	return n
+}
+
+// accountName: the saved name for an account id, for the log ("?" unknown).
+func accountName(uuid string) string {
+	all, _ := session.ListAccounts()
+	for _, a := range all {
+		if a.AccountUUID == uuid {
+			return a.Name
+		}
+	}
+	return "?"
+}
+
+// backToPrimary moves Claude back to the primary account (cs account primary)
+// once its limit has reset. Every tile then gets Claude's account question on
+// its next message, which owneraccount.go answers; tiles still stopped on the
+// old limit get "continue" from resumeAfterLimit as usual.
+func backToPrimary(now time.Time) {
+	p, ok := session.BackToPrimary(now, limitMargin)
+	if !ok {
+		return
+	}
+	from := accountName(session.CurrentAccountUUID())
+	if err := useAccount(p.Name); err != nil {
+		logEvent("account: back to primary %s failed: %v", p.Name, err)
+		return
+	}
+	session.ClearLimit(p.Name)
+	logEvent("account: primary %s reset at %s, switched back from %s", p.Name, p.LimitedUntil.Format("15:04"), from)
+	chromeFollowsAccount("back to primary")
 }
