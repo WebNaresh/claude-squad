@@ -773,3 +773,9 @@ Entry format: what the user saw → cause → fix → guard (test or log line) �
 
 - **Seen:** #3906's reply asked "/rc, then send proof"; the user saw nothing happen. Log: 21:51:47 the user scrolled up in that tile (tmux copy mode), 21:51:52 cs typed `/remote-control`: in copy mode the keys move the scroll-back cursor, so it never reached Claude.
 - **Fix:** `session.LeaveCopyMode` runs before every key cs sends to a tile (`PressKeys`, `SendKeys`, `PressEnter`, the issue-comment paste, the WhatsApp alert paste): a pane in copy mode is taken out first. Live: a pane in copy mode got `PressKeys` text, left the mode, text arrived; #3906's retry at 21:53:39 got Remote Control on and "send proof" at 21:53:54.
+
+## Auto mode blocked a WhatsApp send as "Unsanctioned Communication" (2026-12-13 23:28)
+
+- **Seen:** the glitchgrab tile tried to send Prajakta the chapter 4 note and link after the user typed "continue"; Claude Code's auto mode blocked both (the second used `--force`). After "send message" they went out at 23:29.
+- **Cause:** no Send / Edit / Don't send question was asked; "continue" isn't permission to message a person, and `--force` looks like getting around a safeguard.
+- **Fix (docs only):** `~/.claude/docs/whatsapp-message.md` → Never and the whatsapp skill: every send/react/edit/delete/send-file to a person goes through `AskUserQuestion` in the same turn; never `--force` past a cs check (links don't count toward length); after a block, ask instead of retrying.
