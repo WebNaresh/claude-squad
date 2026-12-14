@@ -70,3 +70,25 @@ func TestReloadTilesOnlyAfterSignIn(t *testing.T) {
 		}
 	}
 }
+
+// After a switch (or a cs restart after one), a tile still showing the old
+// account's limit is carried on: #3644 sat on it until the reset (14 Dec).
+func TestMovedOnFromOldAccountsLimit(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLAUDE_SQUAD_HOME", filepath.Join(home, "cs"))
+	t.Setenv("HOME", home)
+	limitOwner = map[string]string{}
+	setCurrent(t, home, "A")
+	at := time.Now().Add(time.Hour)
+	if movedOnFrom(at) {
+		t.Fatal("moved on from a limit never seen")
+	}
+	noteLimitSeen(at)
+	if movedOnFrom(at) {
+		t.Fatal("moved on while the limited account is still signed in")
+	}
+	setCurrent(t, home, "B")
+	if !movedOnFrom(at) {
+		t.Fatal("B is signed in, but the tile on A's limit isn't carried on")
+	}
+}
