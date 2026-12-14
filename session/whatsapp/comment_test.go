@@ -86,6 +86,15 @@ func TestWorkAskCommentsOnOpenIssue(t *testing.T) {
 		t.Errorf("closed issue: filed %d, comments %d", filed, len(commented))
 	}
 
+	// A summary carrying something key-shaped is never posted to GitHub.
+	d4 := Draft{ID: "w4", JID: chat, Key: chat, Chat: "Rajan", Message: "x", Project: project, At: time.Now(), State: "writing"}
+	addDraft(d4)
+	_ = changeAuto(func(s *autoState) { s.Sent = nil })
+	r.decide(d4, parsePlan("WORK\nREPLY: haan sir\nSUMMARY: token ghp_abcdefghijklmnopqrstuvwxyz123\nISSUE: 3957"))
+	if len(commented) != 1 {
+		t.Errorf("key-shaped summary was commented: %d", len(commented))
+	}
+
 	// A reply quoting something shaped like a key is a draft.
 	d3 := Draft{ID: "w3", JID: chat, Key: chat, Chat: "Rajan", Message: "key do", Project: project, At: time.Now(), State: "writing"}
 	addDraft(d3)
