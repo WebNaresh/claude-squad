@@ -109,6 +109,10 @@ func TestOwnerNoticeLast(t *testing.T) {
 func TestDialogSettled(t *testing.T) {
 	dialogSeen = map[string]seenDialog{}
 	t0 := time.Unix(1000, 0)
+	// The user is at these tiles: the full 3s wait applies.
+	for _, n := range []string{"t", "l"} {
+		noteUserKey(n, t0)
+	}
 	copyKeys := []string{"Down", "Down", "Enter"}
 	copyChoice := "Copy to a@b.in and continue"
 	if dialogSettled("t", copyKeys, copyChoice, t0) {
@@ -245,5 +249,52 @@ func TestOwnerNoticeWrapsAnywhere(t *testing.T) {
 	// The account question itself (head alone) is not the notice.
 	if ownerNoticeLast("● Done.\nThis session belongs to another account\n  1. Copy to x and continue") {
 		t.Error("account question read as the notice")
+	}
+}
+
+// Nobody typed into the tile: answered after 1s, not 3s (14 Dec 13:58).
+func TestDialogSettledQuickWhenUserAway(t *testing.T) {
+	dialogSeen = map[string]seenDialog{}
+	t0 := time.Unix(5000, 0)
+	keys, choice := []string{"Enter"}, "Continue"
+	if dialogSettled("away", keys, choice, t0) {
+		t.Fatal("answered the moment it opened")
+	}
+	if !dialogSettled("away", keys, choice, t0.Add(1100*time.Millisecond)) {
+		t.Fatal("waited the full 3s with nobody at the tile")
+	}
+	// "continue" typed 3s before the question opened doesn't slow it.
+	dialogSeen = map[string]seenDialog{}
+	noteUserKey("typed", t0.Add(-3*time.Second))
+	dialogSettled("typed", keys, choice, t0)
+	if !dialogSettled("typed", keys, choice, t0.Add(1100*time.Millisecond)) {
+		t.Fatal("a key from before the question kept the 3s wait")
+	}
+	// A key while the question is open: the full wait.
+	dialogSeen = map[string]seenDialog{}
+	dialogSettled("here", keys, choice, t0)
+	noteUserKey("here", t0.Add(500*time.Millisecond))
+	if dialogSettled("here", keys, choice, t0.Add(1100*time.Millisecond)) {
+		t.Fatal("answered fast while the user was pressing keys in it")
+	}
+	if !dialogSettled("here", keys, choice, t0.Add(3100*time.Millisecond)) {
+		t.Fatal("never answered after the user stopped")
+	}
+}
+
+// A loaded Mac: the question cs just answered is still on screen after the
+// 2s pause. It must not be answered again within 5s (keys would land in the
+// next question).
+func TestDialogNotAnsweredTwiceWhileRedrawing(t *testing.T) {
+	dialogSeen, lastAnswer = map[string]seenDialog{}, map[string]seenDialog{}
+	t0 := time.Unix(9000, 0)
+	keys, choice := []string{"Down", "Down", "Enter"}, "Copy to a@b.in and continue"
+	lastAnswer["slow"] = seenDialog{choice + "|" + strings.Join(keys, ","), t0}
+	dialogSettled("slow", keys, choice, t0.Add(2*time.Second))
+	if dialogSettled("slow", keys, choice, t0.Add(4*time.Second)) {
+		t.Fatal("answered the same question again 2s after seeing it")
+	}
+	if !dialogSettled("slow", keys, choice, t0.Add(7100*time.Millisecond)) {
+		t.Fatal("never answered a question that really came back")
 	}
 }
