@@ -262,6 +262,14 @@ func sendKey(target string, msg tea.KeyMsg) error {
 		}
 		return exec.Command("tmux", append(args, "-l", "--", string(msg.Runes))...).Run()
 	}
+	if msg.String() == "ctrl+g" && runsClaude(target) {
+		// Claude Code opens the prompt in VS Code on ctrl+g and locks the
+		// tile until that tab closes ("Save and close the editor to
+		// continue…", #3956 tile, 14 Dec 13:07): a slip, never wanted here.
+		// A shell keeps it (ctrl+g cancels a ctrl+r history search).
+		logEvent("ctrl+g not sent to %s (would open the prompt in an external editor)", target)
+		return nil
+	}
 	key, ok := tmuxKey(msg.String())
 	if !ok {
 		// Never send an unknown name: tmux would type it as literal text.
@@ -269,6 +277,21 @@ func sendKey(target string, msg tea.KeyMsg) error {
 		return nil
 	}
 	return exec.Command("tmux", "send-keys", "-t", target, key).Run()
+}
+
+// claudeProcess matches a pane's current command when Claude Code runs
+// there: its process title is its version ("2.1.346"), or claude/node.
+var claudeProcess = regexp.MustCompile(`^(\d+\.\d+\.\d+|claude|node)$`)
+
+// runsClaude reports whether Claude Code is the program in target's pane.
+// Unknown (tmux error) counts as Claude: dropping one key is the safe side.
+func runsClaude(target string) bool {
+	out, err := exec.Command("tmux", "display-message", "-p", "-t", target, "#{pane_current_command}").Output()
+	cmd := strings.TrimSpace(string(out))
+	if err != nil || cmd == "" { // tmux prints nothing (exit 0) for a missing target
+		return true
+	}
+	return claudeProcess.MatchString(cmd)
 }
 
 // tmuxKey translates a bubbletea key name (e.g. "alt+backspace",
