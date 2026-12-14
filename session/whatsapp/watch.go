@@ -240,7 +240,7 @@ func (r *Runner) onReply(cli *whatsmeow.Client, evt *events.Message, chat string
 	if len(watches) == 0 {
 		return
 	}
-	_, ci := messageText(evt.Message)
+	ci := msgContext(evt.Message)
 	var quoted Record
 	if id := ci.GetStanzaID(); id != "" {
 		for _, m := range ReadMessages(chat) {
