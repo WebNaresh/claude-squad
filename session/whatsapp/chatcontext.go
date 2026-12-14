@@ -38,6 +38,12 @@ func chatHistory(key string, n int) (convo, sessions string) {
 	for i := len(recs) - 1; i >= 0; i-- {
 		m := recs[i]
 		who := "them"
+		if strings.HasSuffix(key, "@g.us") && m.From != "" {
+			who = m.From // in a group: who wrote it, and whether a teammate did
+			if teamSender(m.Sender) {
+				who += ", team"
+			}
+		}
 		if m.FromMe {
 			who = "developer"
 			if m.ByCS || m.Tile != "" { // typed by hand: plain "developer"
