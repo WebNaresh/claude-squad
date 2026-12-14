@@ -165,6 +165,9 @@ func (m *home) handleWhatsAppKey(msg tea.KeyMsg) tea.Cmd {
 			return m.handleError(err)
 		}
 		p.note = "Auto-reply: " + whatsapp.AutoModeLabel(next)
+		if next != "off" {
+			return m.ensureWhatsAppLive() // the live feed tile
+		}
 	case "f", "F":
 		on := !whatsapp.LeadsOn()
 		if err := whatsapp.SetLeads(on); err != nil {
@@ -448,6 +451,9 @@ func (m *home) renderWhatsAppLinked(st whatsapp.Status) []string {
 			label += " · writing…"
 		case "auto":
 			what := "✓ answered"
+			if strings.Contains(d.Note, "unsure") {
+				what = "⚠ answered, check it" // sent though Sonnet was unsure: z unsends
+			}
 			if d.Issue > 0 && strings.HasPrefix(d.Note, "commented") {
 				what = fmt.Sprintf("✓ comment on #%d", d.Issue)
 			} else if d.Issue > 0 {
