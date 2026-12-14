@@ -1,10 +1,14 @@
 package main
 
 import (
+	"claude-squad/session"
 	"claude-squad/session/whatsapp"
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,7 +31,7 @@ var whatsappCmd = &cobra.Command{
 		"edit --to <chat> [--id] --text <new>: change your message (latest by default; WhatsApp allows ~15 min).\n" +
 		"delete --to <chat> [--id] --confirm: delete your message for everyone.\n" +
 		"send-file --to <chat> --file <path> [--text caption]: send a photo (jpg/png/webp) or any file as a document.\n" +
-		"allow --to <chat> [--hours 12] / allow --off: this tile may message that chat without asking each time (only when the user asked for it in this tile; max 12 h; delete still asks). allowed: list.\n" +
+		"allow --to <chat> [--hours 12] [--issue <follow-up#>] / allow --off: this tile may message that chat without asking each time (only when the user asked for it in this tile; max 12 h; delete still asks). allowed: list.\n" +
 		"history [name|number] [-n 20]: what cs sent there, and from which Claude session (tile, session id, project).\n" +
 		"watching: chats whose replies go to a Claude tile. unwatch <name|number>: stop that (no name, inside a tile: all of its chats).\n" +
 		"unlink: log cs out of WhatsApp (Ctrl+Space B links it again).",
@@ -209,6 +213,10 @@ var whatsappCmd = &cobra.Command{
 			}
 			to, _ := cmd.Flags().GetString("to")
 			if off, _ := cmd.Flags().GetBool("off"); off {
+				if issue, _ := cmd.Flags().GetInt("issue"); issue > 0 {
+					tile = followUpTile(tile, issue)
+					fmt.Printf("issue #%d's tile (%s): ", issue, tile)
+				}
 				chat := ""
 				if to != "" {
 					jid, _, err := whatsapp.ResolveChat(to)
@@ -228,15 +236,29 @@ var whatsappCmd = &cobra.Command{
 				return err
 			}
 			h, _ := cmd.Flags().GetFloat64("hours")
+			if issue, _ := cmd.Flags().GetInt("issue"); issue > 0 {
+				// A promise to message later ("will message you once it is
+				// live"): the follow-up issue's tile sends it, on its own.
+				ft := followUpTile(tile, issue)
+				if ft == "" {
+					return fmt.Errorf("can't tell this project's tile names; run it inside the project's Claude tile")
+				}
+				g := whatsapp.Book(ft, jid, name, time.Duration(h*float64(time.Hour)))
+				fmt.Printf("auto-send BOOKED: when issue #%d's tile (%s) opens, it messages %s without asking for %s h. Waits until %s. Stop: cs whatsapp allow --off --issue %d\n", issue, ft, name, strconv.FormatFloat(g.For.Hours(), 'f', -1, 64), g.Until.Local().Format("02 Jan 15:04"), issue)
+				return nil
+			}
 			g := whatsapp.Allow(tile, jid, name, time.Duration(h*float64(time.Hour)))
 			fmt.Printf("auto-send ON: this tile messages %s without asking each time, until %s. Deleting still asks. Stop: cs whatsapp allow --off\n", name, g.Until.Local().Format("02 Jan 15:04"))
 		case "allowed":
 			gs := whatsapp.Grants()
-			if len(gs) == 0 {
+			if len(gs) == 0 && len(whatsapp.Booked()) == 0 {
 				fmt.Println("no tile may message anyone without asking")
 			}
 			for _, g := range gs {
 				fmt.Printf("%s → %s, until %s\n", g.Tile, g.Name, g.Until.Local().Format("02 Jan 15:04"))
+			}
+			for _, g := range whatsapp.Booked() {
+				fmt.Printf("%s → %s, booked: %s h from when that tile opens (waits until %s)\n", g.Tile, g.Name, strconv.FormatFloat(g.For.Hours(), 'f', -1, 64), g.Until.Local().Format("02 Jan 15:04"))
 			}
 		case "history":
 			// Who sent what, from which Claude session (sent log).
@@ -415,8 +437,22 @@ func init() {
 	whatsappCmd.Flags().Bool("ids", false, "read: show each message's id (for --reply-to / react --id)")
 	whatsappCmd.Flags().Bool("off", false, "allow: end auto-send (this tile; with --to only that chat)")
 	whatsappCmd.Flags().Float64("hours", 12, "allow: how long auto-send lasts (max 12)")
+	whatsappCmd.Flags().Int("issue", 0, "allow: book auto-send for this follow-up issue's tile (starts when it opens)")
 	whatsappCmd.Flags().String("file", "", "send-file: the photo or document to send")
 	whatsappCmd.Flags().Bool("confirm", false, "delete: the user said yes (deleting for everyone can't be undone)")
 	whatsappCmd.Flags().Bool("force", false, "send: even if new messages arrived since you last read the chat")
 	rootCmd.AddCommand(whatsappCmd)
+}
+
+// followUpTile: the tmux name issue's tile will get, in the same project as
+// tile (cc_practice-stack_i3923 → cc_practice-stack_i3925).
+func followUpTile(tile string, issue int) string {
+	if session.IssueNumberOf(tile) > 0 {
+		return tile[:strings.LastIndex(tile, "_i")] + "_i" + strconv.Itoa(issue)
+	}
+	out, err := exec.Command("git", "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
+	if err != nil {
+		return ""
+	}
+	return session.IssueSessionName(filepath.Dir(strings.TrimSpace(string(out))), issue)
 }
