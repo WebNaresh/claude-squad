@@ -813,6 +813,8 @@ func (r *Runner) decide(d Draft, p replyPlan) {
 			n, tile = comment, issueTile(d.Project, comment)
 			if _, open := projectTiles(d.Project)[tile]; open {
 				_ = tellTile(tile, tellNote(tile))
+			} else {
+				RequestIssueSession(d.Project, comment, d.Chat) // nobody on it yet: a client waits
 			}
 			Book(tile, key, d.Chat, issueGrantHold)
 			_ = changeAuto(func(s *autoState) { s.Comments = append(s.Comments, stamp{Chat: key, At: time.Now(), Issue: comment}) })
@@ -825,6 +827,7 @@ func (r *Runner) decide(d Draft, p replyPlan) {
 			tile = issueTile(d.Project, n)
 			Book(tile, key, d.Chat, issueGrantHold)
 			_ = changeAuto(func(s *autoState) { s.Issues = append(s.Issues, stamp{Chat: key, At: time.Now(), Issue: n}) })
+			RequestIssueSession(d.Project, n, d.Chat)
 		}
 		id, err := sendText(d, p.Text)
 		if err != nil {
