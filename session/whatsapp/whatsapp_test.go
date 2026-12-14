@@ -39,6 +39,16 @@ func TestResolve(t *testing.T) {
 	}
 }
 
+func TestResolveJIDKeepsName(t *testing.T) {
+	// Reply alerts pass the chat's JID to allow --to; the grant should show its name.
+	if _, name, _, err := resolve(testChats, "555@g.us"); err != nil || name != "Abhyasika Owners" {
+		t.Errorf("got %q, %v; want Abhyasika Owners", name, err)
+	}
+	if _, name, _, _ := resolve(testChats, "999@g.us"); name != "999@g.us" {
+		t.Errorf("unknown JID should keep the JID as name, got %q", name)
+	}
+}
+
 func TestFindChatsExactFirst(t *testing.T) {
 	got := FindChats(append(testChats, Chat{JID: "666@g.us", Name: "Abhyasika Owners 2", Group: true}), "abhyasika owners")
 	if len(got) != 1 || got[0].JID != "555@g.us" {
