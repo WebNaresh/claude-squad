@@ -155,6 +155,9 @@ func TestAutoReply(t *testing.T) {
 	if d.State != "auto" || d.Issue != 77 || d.Tile != "cc_abhyaiska_i77" || d.SentID != "SENT1" {
 		t.Fatalf("work: %+v", d)
 	}
+	if starts := TakeIssueStarts(); len(starts) != 1 || starts[0].Number != 77 {
+		t.Fatalf("no session asked for the filed issue: %+v", starts)
+	}
 	if len(bodies) != 1 || !strings.Contains(bodies[0], "> Layout change karun dya ki") || strings.Contains(bodies[0], "9000000002") {
 		t.Errorf("issue body (quoted text, no number): %q", bodies)
 	}
