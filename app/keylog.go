@@ -32,7 +32,33 @@ var keyLog struct {
 // inTest is true under `go test`, so tests never write the user's logs.
 var inTest = strings.HasSuffix(os.Args[0], ".test")
 
+// userKeys: when the user last typed into each tile ("queue" stage). The
+// account-question answerer waits longer while the user is at that tile.
+var userKeys struct {
+	sync.Mutex
+	at map[string]time.Time
+}
+
+func noteUserKey(target string, now time.Time) {
+	userKeys.Lock()
+	if userKeys.at == nil {
+		userKeys.at = map[string]time.Time{}
+	}
+	userKeys.at[target] = now
+	userKeys.Unlock()
+}
+
+// userKeyAt: the last time the user typed into target (zero if never).
+func userKeyAt(target string) time.Time {
+	userKeys.Lock()
+	defer userKeys.Unlock()
+	return userKeys.at[target]
+}
+
 func logKey(stage, target string, msg tea.KeyMsg) {
+	if stage == "queue" {
+		noteUserKey(target, time.Now())
+	}
 	if inTest {
 		return
 	}
