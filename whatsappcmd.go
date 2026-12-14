@@ -60,7 +60,7 @@ var whatsappCmd = &cobra.Command{
 			}
 		case "link":
 			if len(args) < 3 {
-				return fmt.Errorf("usage: cs whatsapp link <name|number> <project folder> [auto|draft|off]  (project \"-\" unlinks)")
+				return fmt.Errorf("usage: cs whatsapp link <name|number> <project folder> [auto|draft|off] [team]  (project \"-\" unlinks; team = your own team's group)")
 			}
 			jid, name, err := whatsapp.ResolveChat(args[1])
 			if err != nil {
@@ -87,15 +87,21 @@ var whatsappCmd = &cobra.Command{
 				return fmt.Errorf("no project folder at %s", project)
 			}
 			group := strings.HasSuffix(jid, "@g.us")
-			if err := whatsapp.SetLink(whatsapp.Link{JID: jid, Name: name, Group: group, Project: project, Mode: mode}); err != nil {
+			team := len(args) > 4 && args[4] == "team"
+			if team && !group {
+				return fmt.Errorf("team is for a group of your own team")
+			}
+			if err := whatsapp.SetLink(whatsapp.Link{JID: jid, Name: name, Group: group, Project: project, Mode: mode, Team: team}); err != nil {
 				return err
 			}
 			fmt.Printf("%s → %s (%s). Notes for how to reply to them: %s\n", name, filepath.Base(project), mode, whatsapp.ContactNotesPath(jid))
 			if whatsapp.AutoMode() == "off" && mode == "auto" {
 				fmt.Println("auto-reply is off, so this chat gets drafts until: cs whatsapp autoreply on")
 			}
-			if group {
-				fmt.Println("in a group cs answers only messages that tag you or reply to you")
+			if team {
+				fmt.Println("your team's group: its members count as teammates; cs answers only messages that tag you or reply to you")
+			} else if group {
+				fmt.Println("a client group: cs answers what tags you at once, and a client's other questions if no teammate answered them in 2 minutes")
 			}
 			if mode != "off" {
 				if err := whatsapp.RequestAnswer(jid); err == nil {
