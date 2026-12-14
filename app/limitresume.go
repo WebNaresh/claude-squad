@@ -398,12 +398,29 @@ func resumeAfterLimit(sessions []*session.ExternalSession, done map[string]bool,
 			// once per limit, then carry on in this tile right away. If the
 			// running Claude didn't pick the new login up, the limit line is
 			// last again and the reset path below still applies.
-			if switchedOnLimit(at, now, done) && !done[key+"|acct"] {
+			// The continue typed right after the switch can reach Claude before
+			// it reads the new login and be refused with the same limit (14 Dec
+			// 10:46: #3644 sat on it until the reset). While the limit line is
+			// still last, type it again every acctRetryGap, acctTries in all. A
+			// tile whose notice is the previous account's (cs restarted after
+			// the switch) is carried on the same way.
+			if switchedOnLimit(at, now, done) || movedOnFrom(at) {
+				tr := acctTyped[key]
 				typed, has := promptText(e.Live)
-				if rest, isContinue := continueRest(typed); has && isContinue {
-					done[key+"|acct"] = true
+				if rest, isContinue := continueRest(typed); has && isContinue && tr.n < acctTries && now.Sub(tr.at) >= acctRetryGap {
+					acctTyped[key] = rcTry{at: now, n: tr.n + 1}
 					_ = session.PressKeys(e.Live, rest)
-					logEvent("daemon: %s: switched account, typed continue", e.Name)
+					if tr.n == 0 {
+						logEvent("daemon: %s: switched account, typed continue", e.Name)
+					} else {
+						logEvent("daemon: %s: still on the old account's %s limit after the switch, typed continue again (%d of %d)", e.Name, at.Format("15:04"), tr.n+1, acctTries)
+					}
+				}
+				if tr := acctTyped[key]; tr.n < acctTries {
+					due(tr.at.Add(acctRetryGap))
+				} else if !done[key+"|gaveup"] && now.Sub(tr.at) >= acctRetryGap {
+					done[key+"|gaveup"] = true
+					logEvent("daemon: %s: still on the %s limit after %d continues on the new account; waiting for the reset", e.Name, at.Format("15:04"), acctTries)
 				}
 			}
 			due(at.Add(limitMargin))
@@ -536,6 +553,24 @@ func switchedOnLimit(at, now time.Time, done map[string]bool) bool {
 	chromeFollowsAccount("switched account")
 	done[gk+"|ok"] = true
 	return true
+}
+
+// acctTyped: continues typed into a tile after an account switch, per tile
+// and limit. Lives only in this daemon run: after a restart a tile may get
+// acctTries more, which is harmless.
+var acctTyped = map[string]rcTry{}
+
+const (
+	acctTries    = 3
+	acctRetryGap = 20 * time.Second
+)
+
+// movedOnFrom: the limit until at was an earlier account's and another one
+// is signed in now, so the tile can carry on.
+func movedOnFrom(at time.Time) bool {
+	owner, seen := limitOwner["acct|"+at.Format(time.RFC3339)]
+	cur := session.CurrentAccountUUID()
+	return seen && owner != "" && cur != "" && owner != cur
 }
 
 // noteLimitSeen records the signed-in account when a limit notice first
