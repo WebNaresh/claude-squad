@@ -62,18 +62,23 @@ func (m *home) openWhatsApp() tea.Cmd {
 }
 
 // readyDrafts is what the drafts list shows: ready to send first (newest
-// first), then the ones Claude is still writing.
+// first), then the ones Claude is still writing, then what cs sent on its
+// own in the last 24 h (auto-reply), so the user sees everything it did.
 func readyDrafts() []whatsapp.Draft {
-	var ready, writing []whatsapp.Draft
+	var ready, writing, auto []whatsapp.Draft
 	for _, d := range whatsapp.ReadDrafts() {
 		switch d.State {
 		case "ready":
 			ready = append(ready, d)
 		case "writing":
 			writing = append(writing, d)
+		case "auto", "undone":
+			if time.Since(d.At) < 24*time.Hour {
+				auto = append(auto, d)
+			}
 		}
 	}
-	return append(ready, writing...)
+	return append(append(ready, writing...), auto...)
 }
 
 func (m *home) closeWhatsApp() {
@@ -138,14 +143,55 @@ func (m *home) handleWhatsAppKey(msg tea.KeyMsg) tea.Cmd {
 		}
 	case "d", "D":
 		if d, ok := waPick(drafts, p.draft); ok && !p.focusChats {
+			sent := d.State == "auto" || d.State == "undone"
 			_ = whatsapp.UpdateDraft(d.ID, func(x *whatsapp.Draft) { x.State = "dropped" })
 			p.note = "Dropped. Nothing was sent."
+			if d.Kind == "LEAD" && d.State == "ready" {
+				whatsapp.StopLead(d.Key)
+				p.note = "Dropped. Nothing was sent; cs won't nudge this chat again unless they write."
+			}
+			if sent {
+				p.note = "Hidden from this list (it was already sent; z deletes it for everyone)."
+			}
 		}
 	case "a", "A":
 		in := textinput.New()
 		in.Placeholder = "type part of a group or contact name"
 		in.Focus()
 		p.add = &waAdd{input: in}
+	case "p", "P":
+		next := map[string]string{"off": "dry", "dry": "on", "on": "off"}[whatsapp.AutoMode()]
+		if err := whatsapp.SetAutoMode(next); err != nil {
+			return m.handleError(err)
+		}
+		p.note = "Auto-reply: " + whatsapp.AutoModeLabel(next)
+	case "f", "F":
+		on := !whatsapp.LeadsOn()
+		if err := whatsapp.SetLeads(on); err != nil {
+			return m.handleError(err)
+		}
+		p.note = "Lead follow-ups: " + whatsapp.LeadsLabel(on)
+	case "m", "M":
+		if p.focusChats && p.chat < len(links) {
+			l := links[p.chat]
+			l.Mode = map[string]string{"auto": "draft", "draft": "auto"}[l.Mode]
+			if l.Mode == "" {
+				l.Mode = "auto"
+			}
+			_ = whatsapp.SetLink(l)
+			p.note = l.Name + ": " + map[string]string{"auto": "simple answers go out on their own", "draft": "always a draft for you"}[l.Mode]
+		}
+	case "z", "Z":
+		if d, ok := waPick(drafts, p.draft); ok && !p.focusChats && d.State == "auto" {
+			id := d.ID
+			p.note = "Deleting for everyone…"
+			return func() tea.Msg {
+				if err := whatsapp.UndoAuto(id); err != nil {
+					return waNoteMsg{"Not deleted: " + err.Error()}
+				}
+				return waNoteMsg{"✓ Deleted for everyone."}
+			}
+		}
 	case "x", "X":
 		if p.focusChats && p.chat < len(links) {
 			l := links[p.chat]
@@ -161,6 +207,20 @@ func (m *home) handleWhatsAppKey(msg tea.KeyMsg) tea.Cmd {
 		return m.handleError(fmt.Errorf("unlinking WhatsApp: Ctrl+Space B links it again"))
 	}
 	return nil
+}
+
+// waAutoLine is the window's short auto-reply line (the CLI has the long one).
+func waAutoLine() string {
+	short := map[string]string{"off": "off, drafts only", "dry": "DRY RUN, sends nothing", "on": "ON, simple answers go out"}
+	return "Auto-reply: " + short[whatsapp.AutoMode()] + " · p to change"
+}
+
+// waLeadsLine is the window's short lead follow-up line.
+func waLeadsLine() string {
+	if !whatsapp.LeadsOn() {
+		return "Lead follow-ups: off · f to turn on"
+	}
+	return "Lead follow-ups: on, as drafts" + whatsapp.LeadsLastRun() + " · f"
 }
 
 func waPick(d []whatsapp.Draft, i int) (whatsapp.Draft, bool) {
@@ -353,7 +413,8 @@ func (m *home) renderWhatsAppLinked(st whatsapp.Status) []string {
 	if p == nil {
 		p = &waPanel{}
 	}
-	rows := []string{"✓ Linked as " + st.Phone, ""}
+	rows := []string{"✓ Linked as " + st.Phone, waDim.Render(waAutoLine()),
+		waDim.Render(waLeadsLine()), ""}
 	if p.add != nil {
 		return append(rows, m.renderWhatsAppAdd(p.add)...)
 	}
@@ -364,14 +425,41 @@ func (m *home) renderWhatsAppLinked(st whatsapp.Status) []string {
 		}
 		return waDim.Render("  " + s)
 	}
-	rows = append(rows, head(fmt.Sprintf("Drafts (%d)", len(drafts)), !p.focusChats))
+	waiting, byCS := 0, 0
+	for _, d := range drafts {
+		if d.State == "auto" || d.State == "undone" {
+			byCS++
+		} else {
+			waiting++
+		}
+	}
+	title := fmt.Sprintf("Drafts (%d)", waiting)
+	if byCS > 0 {
+		title += fmt.Sprintf(" · done by cs today (%d)", byCS)
+	}
+	rows = append(rows, head(title, !p.focusChats))
 	if len(drafts) == 0 {
 		rows = append(rows, waDim.Render("  None. A question in a linked chat gets a draft reply here."))
 	}
 	for i, d := range drafts {
 		label := fmt.Sprintf("%s · %s · %s", d.Chat, d.From, ago(d.At))
-		if d.State == "writing" {
+		switch d.State {
+		case "writing":
 			label += " · writing…"
+		case "auto":
+			what := "✓ answered"
+			if d.Issue > 0 {
+				what = fmt.Sprintf("✓ issue #%d", d.Issue)
+			} else if d.Tile != "" {
+				what = "✓ told " + d.Tile
+			}
+			label = fmt.Sprintf("%s · %s · %s", what, d.Chat, ago(d.At))
+		case "undone":
+			label = "↶ deleted · " + label
+		default:
+			if d.Kind == "LEAD" {
+				label = fmt.Sprintf("↻ follow-up · %s · %s", d.Chat, ago(d.At))
+			}
 		}
 		label = runewidth.Truncate(label, waWidth-4, "…")
 		if i == p.draft && !p.focusChats {
@@ -379,9 +467,12 @@ func (m *home) renderWhatsAppLinked(st whatsapp.Status) []string {
 			rows = append(rows, waWrap(d.Message, "    › ")...)
 			if p.edit != nil && p.editID == d.ID {
 				rows = append(rows, "", p.edit.View(), waDim.Render("  Ctrl+S send · Esc cancel"))
-			} else if d.State == "ready" {
+			} else if d.State != "writing" {
 				rows = append(rows, "")
 				rows = append(rows, waWrap(d.Reply, "    ")...)
+				if d.Note != "" {
+					rows = append(rows, waDim.Render(runewidth.Truncate("    ("+d.Note+")", waWidth, "…")))
+				}
 			}
 		} else {
 			rows = append(rows, "  "+label)
@@ -399,7 +490,8 @@ func (m *home) renderWhatsAppLinked(st whatsapp.Status) []string {
 			waDim.Render("  Other chats (friends, family) are never answered."))
 	}
 	for i, l := range links {
-		line := runewidth.Truncate(fmt.Sprintf("%s → %s", l.Name, filepath.Base(l.Project)), waWidth-4, "…")
+		mode := map[string]string{"auto": "auto", "draft": "drafts", "off": "off"}[l.Mode]
+		line := runewidth.Truncate(fmt.Sprintf("%s → %s · %s", l.Name, filepath.Base(l.Project), mode), waWidth-4, "…")
 		if i == p.chat && p.focusChats {
 			rows = append(rows, waSel.Render("  "+line+" "))
 		} else {
@@ -409,9 +501,9 @@ func (m *home) renderWhatsAppLinked(st whatsapp.Status) []string {
 	if p.note != "" {
 		rows = append(rows, "", p.note)
 	}
-	keys := "Enter send · e edit · d drop · Tab chats · a link chat · u unlink · Esc"
+	keys := "Enter send · e edit · d drop · z unsend · Tab chats · Esc\np auto-reply · f follow-ups · u unlink"
 	if p.focusChats {
-		keys = "a link a chat · x unlink this chat · Tab drafts · Esc close"
+		keys = "a link · x unlink · m auto/drafts · Tab drafts · Esc\np auto-reply · f follow-ups"
 	}
 	return append(rows, "", waDim.Render(keys))
 }
