@@ -194,6 +194,9 @@ func SendDraft(id, text string) error {
 		})
 		_ = UpdateDraft(id, func(x *Draft) { x.Issue, x.Tile = d.Comment, tile })
 		appendContactLog(key, fmt.Sprintf("you commented on issue #%d", d.Comment))
+		if _, open := projectTiles(d.Project)[tile]; !open {
+			RequestIssueSession(d.Project, d.Comment, d.Chat)
+		}
 	} else if d.Kind == "WORK" && d.Issue == 0 && d.Tile == "" && d.Title != "" {
 		n, err := fileIssue(d.Project, d.Title, issueBody(d, replyPlan{Summary: d.Summary, Text: text}))
 		if err != nil {
@@ -208,6 +211,7 @@ func SendDraft(id, text string) error {
 		_ = changeAuto(func(s *autoState) { s.Issues = append(s.Issues, stamp{Chat: key, At: time.Now(), Issue: n}) })
 		_ = UpdateDraft(id, func(x *Draft) { x.Issue, x.Tile = n, tile })
 		appendContactLog(key, fmt.Sprintf("you filed issue #%d", n))
+		RequestIssueSession(d.Project, n, d.Chat)
 	}
 	res, err := Queue(d.JID, text, 30*time.Second)
 	if err != nil {
@@ -232,6 +236,40 @@ func messageText(m *waE2E.Message) (string, *waE2E.ContextInfo) {
 		return x.GetText(), x.GetContextInfo()
 	}
 	return "", nil
+}
+
+// msgContext is the message's ContextInfo (mentions, quoted message) for
+// text and for media sent with a caption: a photo that tags the developer
+// or replies to them was missed before (Kolte group, 14 Dec 17:36).
+func msgContext(m *waE2E.Message) *waE2E.ContextInfo {
+	if _, ci := messageText(m); ci != nil {
+		return ci
+	}
+	switch {
+	case m.GetImageMessage() != nil:
+		return m.GetImageMessage().GetContextInfo()
+	case m.GetVideoMessage() != nil:
+		return m.GetVideoMessage().GetContextInfo()
+	case m.GetDocumentMessage() != nil:
+		return m.GetDocumentMessage().GetContextInfo()
+	case m.GetAudioMessage() != nil: // a voice note that replies to you
+		return m.GetAudioMessage().GetContextInfo()
+	}
+	return nil
+}
+
+// incomingText: the text Claude reads for a message. A photo, video or file
+// becomes "[photo] caption" (Claude can't see it: it says it will check);
+// a voice note waits for its transcript (transcribeLater), so it is "".
+func incomingText(m *waE2E.Message) string {
+	if t, _ := messageText(m); strings.TrimSpace(t) != "" {
+		return t
+	}
+	if m.GetImageMessage() == nil && m.GetVideoMessage() == nil && m.GetDocumentMessage() == nil {
+		return ""
+	}
+	t, _ := mediaText(m)
+	return t
 }
 
 // sameUser compares the user part of two JIDs ("123:4@s.whatsapp.net" and
@@ -280,6 +318,29 @@ func findLink(links []Link, info types.MessageInfo, key string) (Link, bool) {
 // onMessage collects a qualifying incoming message; once the chat is quiet
 // for autoQuiet the batch becomes one draft (or auto-reply, autoreply.go).
 func (r *Runner) onMessage(cli *whatsmeow.Client, evt *events.Message) {
+	r.handleIncoming(cli, evt, incomingText(evt.Message))
+}
+
+// voiceWaiting: voice notes in answered chats, waiting for their transcript
+// (media.go transcribeLater hands the text back to handleIncoming). Before,
+// a voice note in a linked chat was never answered.
+var voiceWaiting = struct {
+	sync.Mutex
+	m map[string]*events.Message
+}{m: map[string]*events.Message{}}
+
+// voiceTranscribed: a voice note's text is ready; answer it like a typed one.
+func (r *Runner) voiceTranscribed(cli *whatsmeow.Client, id, text string) {
+	voiceWaiting.Lock()
+	evt := voiceWaiting.m[id]
+	delete(voiceWaiting.m, id)
+	voiceWaiting.Unlock()
+	if evt != nil && strings.TrimSpace(text) != "" {
+		r.handleIncoming(cli, evt, "[voice note] "+text)
+	}
+}
+
+func (r *Runner) handleIncoming(cli *whatsmeow.Client, evt *events.Message, text string) {
 	info := evt.Info
 	if info.Timestamp.Before(r.connectedAt) {
 		return // history replayed at connect: never answered
@@ -298,7 +359,7 @@ func (r *Runner) onMessage(cli *whatsmeow.Client, evt *events.Message) {
 	setTyping(key, false, time.Now()) // the message came: they stopped typing (no "paused" is sent)
 	wait := autoQuiet
 	if info.IsGroup {
-		_, gci := messageText(evt.Message)
+		gci := msgContext(evt.Message)
 		me := types.JID{}
 		if cli != nil && cli.Store.ID != nil {
 			me = *cli.Store.ID
@@ -317,19 +378,24 @@ func (r *Runner) onMessage(cli *whatsmeow.Client, evt *events.Message) {
 		}
 	}
 	if watched(key) && !answering(key) {
-		if t, _ := messageText(evt.Message); strings.TrimSpace(t) != "" {
+		if t := text; strings.TrimSpace(t) != "" {
 			feed("← %s: %s  (a session follows this chat: it answers)", chatName(key, nil), clip(t, 160))
 		}
 		return // a session is waiting for this reply: it answers (watch.go)
 	}
-	text, qci := messageText(evt.Message)
+	qci := msgContext(evt.Message)
 	if strings.TrimSpace(text) == "" {
+		if evt.Message.GetAudioMessage() != nil {
+			voiceWaiting.Lock()
+			voiceWaiting.m[info.ID] = evt // answered once transcribed
+			voiceWaiting.Unlock()
+		}
 		return
 	}
 	if q := qci.GetQuotedMessage(); q != nil {
 		// they reply to an earlier message ("whats the status" under the
 		// billing team's note): Claude needs that message to know what about
-		if qt, _ := messageText(q); strings.TrimSpace(qt) != "" {
+		if qt := incomingText(q); strings.TrimSpace(qt) != "" {
 			text = "(replying to: \"" + clip(oneLine(qt), 300) + "\")\n" + text
 		}
 	}
@@ -596,6 +662,14 @@ const statusRules = "A status question (whats the status, update?, ho gaya?, kab
 	"In progress: \"<what> pe kaam chal raha hai, ready hote hi update karunga\". Several pieces of work: one line each. " +
 	"If nothing above tells you which work or its state, ANSWER \"check karke batata hun sir\" in their language, never a question back. A status reply may run to 7 short lines.\n"
 
+// guideRule: support guides, it does not do the client's work (user,
+// 2026-12-14: "we only guide, not actually do the work"). A client asking
+// "kindly check the services created" gets how to check them, not "checked,
+// all fine".
+const guideRule = "We only guide: the client does the work in the app themselves. Never offer or agree to set up, enter, add, check, review, correct or approve their data, " +
+	"settings or records for them, and never say you checked or fixed something of theirs. For \"please check / add / set up this for me\" reply with the steps so they can do or check it themselves " +
+	"(from the playbook; if it has no steps for it, \"check karke steps bhejta hun\"). A bug or a missing feature is still WORK.\n"
+
 // capabilityRule: Sonnet has no code access here, so it must not state what
 // the product can or cannot do beyond the playbook. It once told a client
 // "one office number for all employees is not possible" while the app has a
@@ -659,7 +733,7 @@ func writeReply(claude string, d Draft) (string, error) {
 		"A greeting alone (hi, hello, sir, namaskar) that nobody answered yet is ANSWER: a short \"haan sir, bola\" in their language, so they go on to ask.\n"+
 		"A vague message (\"I want to know more\", \"help\", \"ek problem ahe\") is ANSWER too: reply only with one short question asking what exactly they need. "+
 		"A reply that states no fact (it only asks back, greets or says you'll check) is always ANSWER; DRAFT is for replies that would state something you are not sure of, or touch money, a complaint or their own data.\n"+
-		capabilityRule+statusRules+groupRule(d)+
+		guideRule+capabilityRule+statusRules+groupRule(d)+
 		"Then a line \"REPLY: <the reply>\" (for WORK: a short holding reply that it will be done and you'll tell them, no date).\n"+
 		"For WORK also: \"TITLE: <GitHub issue title in English, under 70 characters>\", \"SUMMARY: <2-4 lines in English: what they want and on which screen>\", "+
 		"and \"TELL: <tile name>\" only if one of these open sessions is clearly already working on exactly this:\n%s\n"+
