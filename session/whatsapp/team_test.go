@@ -72,3 +72,53 @@ func TestClientGroupAnsweredWithoutTag(t *testing.T) {
 		t.Fatalf("want one reply for the client's question, got %+v", ds)
 	}
 }
+
+// A photo that tags the developer (Kolte group, 14 Dec 17:36) is seen: its
+// caption is the text and its mention counts; a voice note waits for text.
+func TestPhotoWithTagIsSeen(t *testing.T) {
+	me := types.NewJID("919370928324", types.DefaultUserServer)
+	m := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
+		Caption:     proto.String("@919370928324 kindly check the services created"),
+		ContextInfo: &waE2E.ContextInfo{MentionedJID: []string{me.String()}},
+	}}
+	if !forMe(msgContext(m), me, types.JID{}) {
+		t.Fatal("tag on a photo not seen")
+	}
+	if got := incomingText(m); got != "[photo] @919370928324 kindly check the services created" {
+		t.Fatalf("text %q", got)
+	}
+	if got := incomingText(&waE2E.Message{AudioMessage: &waE2E.AudioMessage{}}); got != "" {
+		t.Fatalf("voice note answered before its transcript: %q", got)
+	}
+}
+
+// A voice note in a linked chat is answered once its transcript is ready.
+func TestVoiceNoteAnsweredAfterTranscript(t *testing.T) {
+	t.Setenv("CLAUDE_SQUAD_HOME", t.TempDir())
+	_ = os.MkdirAll(Dir(), 0o700)
+	_ = SetAutoMode("on")
+	c := types.NewJID("917890594600", types.DefaultUserServer)
+	project := t.TempDir()
+	_ = SetLink(Link{JID: c.String(), Name: "Income N Filing", Project: project, Mode: "auto"})
+	fake := filepath.Join(t.TempDir(), "claude")
+	_ = os.WriteFile(fake, []byte("#!/bin/sh\necho 'DRAFT\nREPLY: check karke batata hun'\n"), 0o755)
+	r := &Runner{Log: t.Logf, Claude: fake, connectedAt: time.Now().Add(-time.Minute)}
+	r.onMessage(nil, &events.Message{
+		Info:    types.MessageInfo{MessageSource: types.MessageSource{Chat: c, Sender: c}, ID: "v1", Timestamp: time.Now()},
+		Message: &waE2E.Message{AudioMessage: &waE2E.AudioMessage{PTT: proto.Bool(true)}},
+	})
+	time.Sleep(300 * time.Millisecond)
+	if len(ReadDrafts()) != 0 {
+		t.Fatal("answered before the transcript")
+	}
+	r.voiceTranscribed(nil, "v1", "blog mail kaise jata hai sabko?")
+	var ds []Draft
+	for end := time.Now().Add(8 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		if ds = ReadDrafts(); len(ds) == 1 && ds[0].State != "writing" {
+			break
+		}
+	}
+	if len(ds) != 1 || ds[0].Message != "[voice note] blog mail kaise jata hai sabko?" {
+		t.Fatalf("voice note not answered: %+v", ds)
+	}
+}
