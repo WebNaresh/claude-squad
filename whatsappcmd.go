@@ -34,6 +34,8 @@ var whatsappCmd = &cobra.Command{
 		"allow --to <chat> [--hours 12] [--issue <follow-up#>] / allow --off: this tile may message that chat without asking each time (only when the user asked for it in this tile; max 12 h; delete still asks). allowed: list.\n" +
 		"history [name|number] [-n 20]: what cs sent there, and from which Claude session (tile, session id, project).\n" +
 		"watching: chats whose replies go to a Claude tile. unwatch <name|number>: stop that (no name, inside a tile: all of its chats).\n" +
+		"leads [on|off|now]: lead follow-up: a chat about a project that went quiet 3+ days gets a nudge as a draft (never sent on its own); now = look today instead of at the next hourly check. No argument: the switch and the last week's follow-ups.\n" +
+		"autoreply [off|dry|on]: customer auto-reply (docs/whatsapp-support.md in each project). No argument: the switch, linked chats and what cs did in the last 24 h.\n" +
 		"unlink: log cs out of WhatsApp (Ctrl+Space B links it again).",
 	Args: cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -249,6 +251,55 @@ var whatsappCmd = &cobra.Command{
 			}
 			g := whatsapp.Allow(tile, jid, name, time.Duration(h*float64(time.Hour)))
 			fmt.Printf("auto-send ON: this tile messages %s without asking each time, until %s. Deleting still asks. Stop: cs whatsapp allow --off\n", name, g.Until.Local().Format("02 Jan 15:04"))
+		case "leads":
+			if len(args) > 1 {
+				switch args[1] {
+				case "on", "off":
+					if err := whatsapp.SetLeads(args[1] == "on"); err != nil {
+						return err
+					}
+				case "now":
+					if !whatsapp.LeadsOn() {
+						return fmt.Errorf("lead follow-ups are off: cs whatsapp leads on")
+					}
+					if err := whatsapp.RequestLeadScan(); err != nil {
+						return err
+					}
+					fmt.Println("asked the runner to look for quiet leads now; drafts show in the WhatsApp window (Ctrl+Space B) within a few minutes")
+				default:
+					return fmt.Errorf("cs whatsapp leads [on|off|now]")
+				}
+			}
+			fmt.Println("lead follow-ups: " + whatsapp.LeadsLabel(whatsapp.LeadsOn()) + whatsapp.LeadsLastRun())
+			for _, d := range whatsapp.ReadDrafts() {
+				if d.Kind == "LEAD" && time.Since(d.At) < 7*24*time.Hour {
+					fmt.Printf("  %s %s · %s: %s (%s)\n", d.At.Local().Format("02 Jan 15:04"), d.Chat, d.State, strings.ReplaceAll(d.Reply, "\n", " / "), d.Note)
+				}
+			}
+		case "autoreply":
+			if len(args) > 1 {
+				if err := whatsapp.SetAutoMode(args[1]); err != nil {
+					return err
+				}
+			}
+			fmt.Println("auto-reply: " + whatsapp.AutoModeLabel(whatsapp.AutoMode()))
+			for _, l := range whatsapp.ReadLinks() {
+				how := "linked by you"
+				if l.Auto {
+					how = "linked by its saved name"
+				}
+				fmt.Printf("  %s → %s · %s · %s · notes %s\n", l.Name, filepath.Base(l.Project), l.Mode, how, whatsapp.ContactNotesPath(l.JID))
+			}
+			for _, d := range whatsapp.ReadDrafts() {
+				if time.Since(d.At) > 24*time.Hour || d.State == "writing" {
+					continue
+				}
+				fmt.Printf("%s %s · %s · %s: %s", d.At.Local().Format("15:04"), d.Chat, d.State, strings.ToLower(d.Kind), strings.ReplaceAll(d.Reply, "\n", " / "))
+				if d.Note != "" {
+					fmt.Printf(" (%s)", d.Note)
+				}
+				fmt.Println()
+			}
 		case "allowed":
 			gs := whatsapp.Grants()
 			if len(gs) == 0 && len(whatsapp.Booked()) == 0 {
