@@ -60,6 +60,8 @@ type Draft struct {
 	// Title, Summary: a work ask still to be filed (Enter files it).
 	Title   string `json:"title,omitempty"`
 	Summary string `json:"summary,omitempty"`
+	// Comment: the open issue a work-ask draft goes on (Enter comments).
+	Comment int `json:"comment,omitempty"`
 }
 
 var fileMu sync.Mutex
@@ -171,7 +173,22 @@ func SendDraft(id, text string) error {
 	}
 	// A work ask's holding reply promises it will be done: file the issue
 	// and book its tile's auto-send first, so the promise is kept.
-	if d.Kind == "WORK" && d.Issue == 0 && d.Tile == "" && d.Title != "" {
+	if d.Kind == "WORK" && d.Issue == 0 && d.Tile == "" && d.Comment > 0 {
+		key := d.Key
+		if key == "" {
+			key = d.JID
+		}
+		if err := commentIssue(d.Project, d.Comment, commentBody(d, replyPlan{Summary: d.Summary, Text: text})); err != nil {
+			return err
+		}
+		tile := issueTile(d.Project, d.Comment)
+		Book(tile, key, d.Chat, issueGrantHold)
+		_ = changeAuto(func(s *autoState) {
+			s.Comments = append(s.Comments, stamp{Chat: key, At: time.Now(), Issue: d.Comment})
+		})
+		_ = UpdateDraft(id, func(x *Draft) { x.Issue, x.Tile = d.Comment, tile })
+		appendContactLog(key, fmt.Sprintf("you commented on issue #%d", d.Comment))
+	} else if d.Kind == "WORK" && d.Issue == 0 && d.Tile == "" && d.Title != "" {
 		n, err := fileIssue(d.Project, d.Title, issueBody(d, replyPlan{Summary: d.Summary, Text: text}))
 		if err != nil {
 			return err
@@ -335,9 +352,15 @@ func (r *Runner) collect(d Draft) {
 	}
 	b.texts = append(b.texts, d.Message)
 	key := d.Key
-	b.timer = time.AfterFunc(autoQuiet, func() {
+	var fire func()
+	fire = func() {
 		batches.Lock()
 		b := batches.m[key]
+		if b != nil && typingNow(key) && time.Since(b.d.At) < typingMaxHld {
+			b.timer = time.AfterFunc(2*time.Second, fire) // still typing: wait for the rest
+			batches.Unlock()
+			return
+		}
 		delete(batches.m, key)
 		batches.Unlock()
 		if b == nil {
@@ -352,7 +375,8 @@ func (r *Runner) collect(d Draft) {
 		addDraft(d)
 		r.Log("whatsapp: message in a linked chat, checking it")
 		go r.writeDraft(d)
-	})
+	}
+	b.timer = time.AfterFunc(autoQuiet, fire)
 }
 
 // moreWaiting: newer messages from this chat are still being collected.
@@ -419,6 +443,24 @@ func installedModel(models []string) string {
 	return ""
 }
 
+// openIssueLines lists the project's open issues for the reply prompt.
+func openIssueLines(project string) string {
+	m := openIssues(project)
+	var ns []int
+	for n := range m {
+		ns = append(ns, n)
+	}
+	sort.Sort(sort.Reverse(sort.IntSlice(ns)))
+	var out []string
+	for _, n := range ns {
+		out = append(out, fmt.Sprintf("#%d %s", n, clip(m[n], 110)))
+	}
+	if len(out) == 0 {
+		return "(none known)"
+	}
+	return strings.Join(out, "\n")
+}
+
 // voiceRules: how the developer writes on WhatsApp (replies and lead
 // follow-ups both use it).
 const voiceRules = "in his own WhatsApp voice, which customers " +
@@ -467,8 +509,10 @@ func writeReply(claude string, d Draft) (string, error) {
 		"NONE = nothing to answer (ok, thanks, an emoji, or the developer already answered).\n"+
 		"Then a line \"REPLY: <the reply>\" (for WORK: a short holding reply that it will be done and you'll tell them, no date).\n"+
 		"For WORK also: \"TITLE: <GitHub issue title in English, under 70 characters>\", \"SUMMARY: <2-4 lines in English: what they want and on which screen>\", "+
-		"and \"TELL: <tile name>\" only if one of these open sessions is clearly already working on exactly this:\n%s",
-		d.Chat, d.From, d.Message, convo, sessions, notes, log, doc, strings.Join(tl, "\n"))
+		"and \"TELL: <tile name>\" only if one of these open sessions is clearly already working on exactly this:\n%s\n"+
+		"Else, if one of these open GitHub issues already covers exactly this ask (a suggestion or detail for it), add \"ISSUE: <number>\" "+
+		"(cs comments their message on it instead of filing a new one; SUMMARY then says why it belongs on that issue):\n%s",
+		d.Chat, d.From, d.Message, convo, sessions, notes, log, doc, strings.Join(tl, "\n"), openIssueLines(d.Project))
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, claude, "-p", prompt, "--model", ReplyModel,
