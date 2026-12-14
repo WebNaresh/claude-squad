@@ -62,6 +62,9 @@ type Chat struct {
 	JID   string `json:"jid"`
 	Name  string `json:"name"`
 	Group bool   `json:"group,omitempty"`
+	// Saved: Name is the user's address-book name, not a push or business
+	// name the sender chose (auto-reply links only on saved names).
+	Saved bool `json:"saved,omitempty"`
 }
 
 // Outgoing is one message waiting in the outbox.
@@ -100,6 +103,8 @@ type Result struct {
 	Matches []string `json:"matches,omitempty"`
 	// Mentioned: group members tagged with a real @mention.
 	Mentioned []string `json:"mentioned,omitempty"`
+	// ID: the sent message's id (to edit or delete it later).
+	ID string `json:"id,omitempty"`
 }
 
 func writeJSON(path string, v any) error {
@@ -308,6 +313,9 @@ func queue(o Outgoing, wait time.Duration) (Result, error) {
 type Runner struct {
 	Log    func(format string, args ...any)
 	Claude string // the claude binary that writes drafts
+	// Projects: the folders a chat may be linked to by its saved name
+	// (autoreply.go); nil turns name-linking off.
+	Projects func() []string
 
 	connectedAt time.Time // messages older than this are history, never answered
 
@@ -316,6 +324,7 @@ type Runner struct {
 	client    *whatsmeow.Client
 	pairing   bool
 	chatsAt   time.Time
+	leadsAt   time.Time
 }
 
 // Run keeps WhatsApp linked and sends what's queued until stop closes.
@@ -426,6 +435,10 @@ func (r *Runner) step() {
 			r.saveChats(ctx, cli)
 		}
 		r.sendQueued(ctx, cli)
+		if r.leadScanDue() {
+			r.leadsAt = time.Now()
+			go r.scanLeads()
+		}
 	}
 }
 
@@ -533,7 +546,7 @@ func (r *Runner) saveChats(ctx context.Context, cli *whatsmeow.Client) {
 	if contacts, err := cli.Store.Contacts.GetAllContacts(ctx); err == nil {
 		saveContactNames(ctx, cli, contacts)
 		for jid, c := range contacts {
-			name := c.FullName
+			name, saved := c.FullName, c.FullName != ""
 			if name == "" {
 				name = c.BusinessName
 			}
@@ -543,7 +556,7 @@ func (r *Runner) saveChats(ctx context.Context, cli *whatsmeow.Client) {
 			if name == "" || jid.Server != types.DefaultUserServer {
 				continue
 			}
-			chats = append(chats, Chat{JID: jid.String(), Name: name})
+			chats = append(chats, Chat{JID: jid.String(), Name: name, Saved: saved})
 		}
 	}
 	if groups, err := cli.GetJoinedGroups(ctx); err == nil {
@@ -684,7 +697,7 @@ func (r *Runner) sendQueued(ctx context.Context, cli *whatsmeow.Client) {
 			kind = "reply"
 		}
 		logSent(SentEntry{At: time.Now(), Chat: jid.ToNonAD().String(), Name: name, Kind: kind, Text: m.Text, Tile: m.Tile, Session: m.Session, Dir: m.Dir})
-		_ = writeJSON(res, Result{OK: true, Chat: name, Mentioned: tagged})
+		_ = writeJSON(res, Result{OK: true, Chat: name, Mentioned: tagged, ID: resp.ID})
 		r.Log("whatsapp: sent a message (%d chars)", len([]rune(m.Text)))
 	}
 }
