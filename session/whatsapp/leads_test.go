@@ -199,3 +199,80 @@ func TestStopLeadAndScanNow(t *testing.T) {
 		t.Error("last run shown before any scan")
 	}
 }
+
+func TestUnanswered(t *testing.T) {
+	now := time.Now()
+	recs := []Record{{ID: "1", At: now.Add(-2 * time.Hour), FromMe: true}, {ID: "2", At: now.Add(-3 * time.Minute), Text: "Hi"}, {ID: "3", At: now.Add(-time.Minute), Text: "fees?"}}
+	if got := unanswered(recs, now); len(got) != 2 || got[0].ID != "2" {
+		t.Errorf("got %+v", got)
+	}
+	if unanswered(append(recs, Record{ID: "4", At: now, FromMe: true}), now) != nil {
+		t.Error("answered chat counted")
+	}
+	if unanswered(recs, now.Add(2*time.Hour)) != nil {
+		t.Error("old message counted")
+	}
+}
+
+// A message that waited over a runner restart is answered on reconnect; one
+// already handled, or too old, is left alone.
+func TestResumeWaiting(t *testing.T) {
+	t.Setenv("CLAUDE_SQUAD_HOME", t.TempDir())
+	_ = os.MkdirAll(Dir(), 0o700)
+	autoQuiet = 0
+	fake := filepath.Join(t.TempDir(), "claude")
+	_ = os.WriteFile(fake, []byte("#!/bin/sh\necho 'NONE'\n"), 0o755)
+	project := t.TempDir()
+	now := time.Now()
+	fresh, old := "919800000101@s.whatsapp.net", "919800000102@s.whatsapp.net"
+	for _, k := range []string{fresh, old} {
+		_ = SetLink(Link{JID: k, Name: k[:6], Project: project, Mode: "auto"})
+	}
+	storeMessages(fresh, Record{ID: "f1", At: now.Add(-30 * time.Second), Text: "payment collection status?"})
+	storeMessages(old, Record{ID: "o1", At: now.Add(-time.Hour), Text: "old"})
+	// a draft whose writer died with the old runner does not block it
+	addDraft(Draft{ID: "dead", JID: fresh, Key: fresh, At: now.Add(-20 * time.Second), State: "writing"})
+	r := &Runner{Log: t.Logf, Claude: fake, connectedAt: now}
+	r.resumeWaiting()
+	var got []string
+	for i := 0; i < 50 && len(got) == 0; i++ {
+		time.Sleep(50 * time.Millisecond)
+		for _, d := range ReadDrafts() {
+			if d.State != "writing" && d.ID != "dead" {
+				got = append(got, d.Key)
+			}
+		}
+	}
+	if len(got) != 1 || got[0] != fresh {
+		t.Fatalf("resumed %v", got)
+	}
+	r.resumeWaiting() // handled now: not again
+	time.Sleep(200 * time.Millisecond)
+	if n := len(ReadDrafts()); n != 2 {
+		t.Errorf("answered twice: %d drafts", n)
+	}
+}
+
+// Claude failing (a usage limit before cs moves to the next account) is
+// asked again; the reply still goes out.
+func TestClaudeRetried(t *testing.T) {
+	t.Setenv("CLAUDE_SQUAD_HOME", t.TempDir())
+	_ = os.MkdirAll(Dir(), 0o700)
+	old := claudeRetry
+	claudeRetry = []time.Duration{10 * time.Millisecond, 10 * time.Millisecond}
+	defer func() { claudeRetry = old }()
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "claude")
+	// fails the first time (prints a limit line), answers the second
+	_ = os.WriteFile(fake, []byte("#!/bin/sh\nif [ -f "+dir+"/once ]; then echo NONE; exit 0; fi\ntouch "+dir+"/once\necho 'Claude usage limit reached'\nexit 1\n"), 0o755)
+	d := Draft{ID: "r1", JID: "919800000201@s.whatsapp.net", Key: "919800000201@s.whatsapp.net", Chat: "R", Message: "ok", Project: dir, At: time.Now(), State: "writing"}
+	addDraft(d)
+	r := &Runner{Log: t.Logf, Claude: fake}
+	r.writeDraft(d)
+	if got := ReadDrafts()[0]; got.State != "dropped" {
+		t.Fatalf("not retried: %+v", got)
+	}
+	if !strings.Contains(strings.Join(FeedTail(5), "\n"), "usage limit reached") {
+		t.Error("the limit line is not in the live feed")
+	}
+}
