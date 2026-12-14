@@ -448,7 +448,9 @@ func (m *home) renderWhatsAppLinked(st whatsapp.Status) []string {
 			label += " · writing…"
 		case "auto":
 			what := "✓ answered"
-			if d.Issue > 0 {
+			if d.Issue > 0 && strings.HasPrefix(d.Note, "commented") {
+				what = fmt.Sprintf("✓ comment on #%d", d.Issue)
+			} else if d.Issue > 0 {
 				what = fmt.Sprintf("✓ issue #%d", d.Issue)
 			} else if d.Tile != "" {
 				what = "✓ told " + d.Tile
