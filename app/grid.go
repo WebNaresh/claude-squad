@@ -296,7 +296,8 @@ func captureTile(j gridJob, w, h int) ui.GridTile {
 		// until it closes; looked like a frozen session.
 		t.Stage, t.NeedsYou = editorWaitTag, false
 	}
-	if r := contentRows(t.Content); r > 0 && r < h/2 {
+	if r := contentRows(t.Content); r > 0 && r < h/2 && !strings.HasSuffix(name, session.WhatsAppLiveSuffix) {
+		// (the WhatsApp live feed is short by nature: not evidence)
 		// Evidence for half-empty tiles: what was captured, and why.
 		logEvent("half-empty tile %s: text in %d of %d rows (fit=%v dropped=%d)", name, r, h, j.fit, dropped)
 	}
