@@ -94,3 +94,18 @@ func TestDraftFlow(t *testing.T) {
 	r.onMessage(nil, msg("chat", client, false, time.Now()))
 	waitState("chat", "dropped")
 }
+
+// A direct chat WhatsApp sends under the person's LID still finds the link
+// saved under their phone number (Pradip, 2026-12-14).
+func TestFindLinkByLID(t *testing.T) {
+	links := []Link{{JID: "919284217216@s.whatsapp.net", Project: "/p", Mode: "auto"}}
+	info := types.MessageInfo{MessageSource: types.MessageSource{Chat: types.NewJID("123456789", types.HiddenUserServer),
+		SenderAlt: types.JID{User: "919284217216", Device: 12, Server: types.DefaultUserServer}}}
+	if _, ok := findLink(links, info, "919284217216@s.whatsapp.net"); !ok {
+		t.Error("LID chat not matched by its stored key")
+	}
+	info.SenderAlt = types.JID{}
+	if _, ok := findLink(links, info, "919284217216@s.whatsapp.net"); !ok {
+		t.Error("no SenderAlt: not matched by key")
+	}
+}
