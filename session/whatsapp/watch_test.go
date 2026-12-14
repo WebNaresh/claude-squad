@@ -81,6 +81,19 @@ func TestDeliverReplies(t *testing.T) {
 	if !found {
 		t.Fatalf("closed tile: no draft in the WhatsApp window")
 	}
+	// Let the draft's writer finish before the temp folder is removed.
+	for i := 0; i < 100; i++ {
+		done := true
+		for _, d := range ReadDrafts() {
+			if d.ID == "d" && d.State == "writing" {
+				done = false
+			}
+		}
+		if done {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 func TestUnwatch(t *testing.T) {
