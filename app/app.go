@@ -690,6 +690,8 @@ func (m *home) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.stepIssues()
 	case autoTickMsg:
 		return m, m.stepAuto()
+	case waIssueStartsMsg:
+		return m, m.startWhatsAppIssues(msg)
 	case serversTickMsg:
 		// One listing at a time: when ps is slow, a new one every tick piled up
 		// (35 ps running at once).
