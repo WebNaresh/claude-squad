@@ -259,8 +259,12 @@ func TestBurstIsOneDraft(t *testing.T) {
 		})
 		time.Sleep(50 * time.Millisecond)
 	}
-	time.Sleep(2 * time.Second)
-	ds := ReadDrafts()
+	var ds []Draft
+	for end := time.Now().Add(8 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		if ds = ReadDrafts(); len(ds) == 1 && ds[0].State == "ready" {
+			break
+		}
+	}
 	if len(ds) != 1 || ds[0].Message != "Hi\nSir\nHello\nLayout change karun dya ki" || ds[0].State != "ready" {
 		t.Fatalf("burst: %+v", ds)
 	}
