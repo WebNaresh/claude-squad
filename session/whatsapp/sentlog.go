@@ -35,6 +35,15 @@ func logSent(e SentEntry) {
 	if r := []rune(e.Text); len(r) > 200 {
 		e.Text = string(r[:200]) + "…"
 	}
+	by := "cs"
+	if e.Tile != "" {
+		by = "session " + e.Tile
+	}
+	if e.Kind == "reaction" {
+		feed("→ %s: reacted %s (by %s)", e.Name, e.Text, by)
+	} else {
+		feed("→ %s: %s  (sent by %s)", e.Name, e.Text, by)
+	}
 	f, err := os.OpenFile(sentLogPath(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return
