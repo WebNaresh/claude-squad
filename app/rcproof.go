@@ -21,7 +21,7 @@ import (
 // can't join it).
 func rcProofAsk(lines []string, i int) bool {
 	text := ""
-	for j := i; j < len(lines) && j <= i+2; j++ {
+	for j := i; j < len(lines) && j <= i+3; j++ {
 		text += " " + strings.TrimSpace(lines[j])
 	}
 	text = strings.ToLower(text)
@@ -30,8 +30,7 @@ func rcProofAsk(lines []string, i int) bool {
 	}
 	// Only a step under "⚠ Your action:": a reply that explains or quotes
 	// the ask (this feature's own chat) must not set it off.
-	l := strings.ToLower(strings.TrimSpace(lines[i]))
-	if num, _, ok := strings.Cut(l, ". "); !ok || num == "" || strings.Trim(num, "0123456789") != "" {
+	if !numberedStep(strings.ToLower(strings.TrimSpace(lines[i]))) {
 		return false
 	}
 	head := false
@@ -47,12 +46,29 @@ func rcProofAsk(lines []string, i int) bool {
 	if !head {
 		return false
 	}
-	for _, f := range strings.Fields(l) {
-		if strings.Trim(f, "`\"'.,:;()") == "/rc" {
-			return true
+	// "/rc" can wrap onto the step's next line: a 59-column tile showed
+	// "2. To show the inline before/after pictures here, type" / "/rc in
+	// this tile, then say "send proof"." (#3911, 2026-12-14), and the user
+	// typed both by hand. Read the step's own lines, up to a blank line or
+	// the next numbered step.
+	for j := i; j < len(lines) && j <= i+3; j++ {
+		t := strings.ToLower(strings.TrimSpace(lines[j]))
+		if j > i && (t == "" || numberedStep(t)) {
+			break
+		}
+		for _, f := range strings.Fields(t) {
+			if strings.Trim(f, "`\"'.,:;()") == "/rc" {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+// numberedStep: "2. …", a new item in the action list.
+func numberedStep(l string) bool {
+	num, _, ok := strings.Cut(l, ". ")
+	return ok && num != "" && strings.Trim(num, "0123456789") == ""
 }
 
 // unsentImage reports whether line i is an image path standing on its own
