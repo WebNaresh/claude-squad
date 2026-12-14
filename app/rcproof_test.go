@@ -43,6 +43,13 @@ func TestRCProofStep(t *testing.T) {
 		{"no input box", rcAskScreen, ""},
 		// The rule's own wording: backticks round /rc.
 		{"backticks", "⏺ Done.\n\n  ⚠ Your action:\n  1. type `/rc` in this tile, then say \"send proof\"\n" + rcInput, "rc"},
+		// #3911 (2026-12-14), a 59-column tile: "/rc" wrapped onto the
+		// step's second line.
+		{"/rc wrapped", "  ⚠ Your action:\n  1. Decide whether GST ARNs (GSTR-3B and similar) should\n     also fill in by themselves. That would be separate\n     work; for now only MCA SRNs fill in.\n  2. To show the inline before/after pictures here, type\n     /rc in this tile, then say \"send proof\".\n\n✻ Cooked for 1m 51s · done 4:53 PM\n" + rcInput, "rc"},
+		// A 47-column tile: the step runs 4 lines, "send proof" on the last.
+		{"4-line step", "  ⚠ Your action:\n  1. To show the inline before/after\n     pictures here, type /rc in this\n     tile, then say\n     \"send proof\".\n" + rcInput, "rc"},
+		// "/rc" in the next step doesn't belong to this one.
+		{"/rc in next step", "  ⚠ Your action:\n  1. Say \"send proof\" later.\n  2. Type /rc somewhere.\n" + rcInput, ""},
 	}
 	for _, c := range cases {
 		if got := rcProofStep(c.screen); got != c.want {
