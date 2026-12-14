@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // After a switch to the other saved Claude account (cs account use, or the
@@ -224,7 +225,7 @@ func ownerResend(screen string) string {
 	notice := -1
 	for i := len(lines) - 1; i >= 0; i-- {
 		l := strings.TrimSpace(lines[i])
-		if strings.Contains(l, ownerDialogHead+", so nothing") { // Claude wraps the rest
+		if isOwnerNotice(lines, i) { // Claude wraps the rest
 			notice = i
 			break
 		}
@@ -361,7 +362,7 @@ func ownerNoticeLast(screen string) bool {
 	lines := strings.Split(screen, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		l := strings.TrimSpace(lines[i])
-		if strings.Contains(l, ownerDialogHead+", so nothing") {
+		if isOwnerNotice(lines, i) {
 			return true
 		}
 		if strings.HasPrefix(l, "⏺") || strings.HasPrefix(l, "●") {
@@ -369,4 +370,22 @@ func ownerNoticeLast(screen string) bool {
 		}
 	}
 	return false
+}
+
+// isOwnerNotice: line i starts the "…belongs to another account, so nothing
+// was sent" notice. Narrow tiles wrap it anywhere: after ", so" (13 Dec 00:08:
+// #3913, #3918 sat on it), after "account," or inside the head, so the line
+// is read joined with the next one. The account question is the head alone
+// with no comma after it.
+func isOwnerNotice(lines []string, i int) bool {
+	l := strings.TrimSpace(lines[i])
+	joined := l
+	if i+1 < len(lines) {
+		joined += " " + strings.TrimSpace(lines[i+1])
+	}
+	at := strings.Index(joined, ownerDialogHead)
+	if r, _ := utf8.DecodeLastRuneInString(joined[:max(at, 0)]); strings.ContainsRune("\"'`“‘", r) {
+		return false // a reply quoting the notice (cs's own dev tile), not the notice
+	}
+	return at >= 0 && at < len(l) && strings.HasPrefix(strings.TrimSpace(joined[at+len(ownerDialogHead):]), ",")
 }
