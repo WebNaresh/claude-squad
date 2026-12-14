@@ -332,6 +332,7 @@ type Runner struct {
 	pairing   bool
 	chatsAt   time.Time
 	leadsAt   time.Time
+	resumed   bool // resumeWaiting ran for this connection
 }
 
 // Run keeps WhatsApp linked and sends what's queued until stop closes.
@@ -398,6 +399,7 @@ func (r *Runner) step() {
 			return
 		}
 		r.connectedAt = time.Now()
+		r.resumed = false
 		if err := cli.Connect(); err != nil {
 			setStatus(Status{State: "error", Error: err.Error()})
 			return
@@ -443,6 +445,13 @@ func (r *Runner) step() {
 			go r.markOnline(cli) // typing notices (typing.go)
 		}
 		r.sendQueued(ctx, cli)
+		if !r.resumed && time.Since(r.connectedAt) > 8*time.Second {
+			r.resumed = true // after history lands: answer what waited over a restart
+			go r.resumeWaiting()
+		}
+		if fileExists(answerRequest()) {
+			go r.answerWaiting()
+		}
 		if r.leadScanDue() {
 			r.leadsAt = time.Now()
 			go r.scanLeads()
