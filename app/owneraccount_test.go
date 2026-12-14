@@ -197,3 +197,53 @@ func TestOwnerDialogKeysLowercaseFooter(t *testing.T) {
 		t.Fatalf("from Exit: %v", keys)
 	}
 }
+
+// The notice wrapped after ", so" on a narrow tile (#3913, 13 Dec 00:08): cs
+// must still send continue to open Claude's account question.
+func TestOwnerResendWrappedNotice(t *testing.T) {
+	screen := `● Done with the import.
+     5. Your LAST message must be the whole closing reply.
+∷ This session belongs to another account, so
+  nothing was sent. Send a message to choose which
+  account to use.
+∷ Remote Control disconnected — signed-in claude.ai
+  account or organization changed on this machine
+───────────── 🟢 bulk-client-import-template-errors-#3913 ─
+❯ Once fixed, resend your message
+───────────────────────────────────────────────────────────
+  ⚠ Usage limit reached · limit resets 2:20am ·
+  clau.de/wrap-up`
+	if got := ownerResend(screen); got != "continue" {
+		t.Fatalf("ownerResend = %q, want continue", got)
+	}
+	if !ownerNoticeLast(screen) {
+		t.Fatal("wrapped notice not seen")
+	}
+}
+
+func TestOwnerNoticeWrapsAnywhere(t *testing.T) {
+	for _, notice := range []string{
+		"∷ This session belongs to another account,\n  so nothing was sent.",
+		"∷ This session belongs to another\n  account, so nothing was sent.",
+		"∷ This session belongs to another account, so nothing was sent.",
+	} {
+		screen := "● Done.\n" + notice + "\n❯ \n  ⚠ Usage limit reached · limit resets 2:20am"
+		if !ownerNoticeLast(screen) {
+			t.Errorf("notice not seen in %q", notice)
+		}
+		if got := ownerResend(screen); got != "continue" {
+			t.Errorf("ownerResend(%q) = %q, want continue", notice, got)
+		}
+	}
+	// A reply quoting the notice is not the notice.
+	if ownerNoticeLast("● Fixed it.\n  cs now reads \"This session belongs to another account, so nothing was sent\"\n❯ ") {
+		t.Error("quoted notice read as the notice")
+	}
+	if ownerNoticeLast("● Fixed it.\n  cs now reads “This session belongs to another account, so nothing was sent”\n❯ ") {
+		t.Error("curly-quoted notice read as the notice")
+	}
+	// The account question itself (head alone) is not the notice.
+	if ownerNoticeLast("● Done.\nThis session belongs to another account\n  1. Copy to x and continue") {
+		t.Error("account question read as the notice")
+	}
+}
