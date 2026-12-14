@@ -50,8 +50,8 @@ const SupportDoc = "docs/whatsapp-support.md"
 
 // Caps (Go-enforced): unofficial client on the user's main number.
 const (
-	autoChatGap    = 3 * time.Minute // one auto-sent message per chat per 3 min
-	autoPerDay     = 30              // auto-sent messages a day, all chats
+	autoChatGap    = 5 * time.Second // a conversation goes on (3 min blocked a live chat, user 2026-12-14)
+	autoPerDay     = 100             // auto-sent messages a day, all chats
 	issuesPerDay   = 5               // issues filed a day, all chats
 	issueChatGap   = 24 * time.Hour  // one issue per chat a day
 	issueGrantHold = 12 * time.Hour  // auto-send booked for the issue's tile
@@ -59,7 +59,7 @@ const (
 )
 
 // autoQuiet: how long a chat must be quiet before its messages are answered.
-var autoQuiet = 20 * time.Second
+var autoQuiet = 2 * time.Second
 
 // ---- the switch ----
 
@@ -144,7 +144,7 @@ func sendOK(s autoState, chat string) (bool, string) {
 			day++
 		}
 		if x.Chat == chat && time.Since(x.At) < autoChatGap {
-			return false, "sent to this chat in the last 3 min"
+			return false, "sent to this chat seconds ago"
 		}
 	}
 	if day >= autoPerDay {
@@ -292,6 +292,28 @@ func (r *Runner) linkByName(key string) (Link, bool) {
 		return Link{}, false
 	}
 	r.Log("whatsapp: linked a chat to %s by its saved name", filepath.Base(p))
+	return l, true
+}
+
+// autoLinkGroup links a group the first time it tags you (switch dry/on):
+// to the project its name points at, else to your home folder (no
+// playbook: Sonnet answers from the chat and the sessions' reports).
+func (r *Runner) autoLinkGroup(key, name string) (Link, bool) {
+	if AutoMode() == "off" || neverLink(key) {
+		return Link{}, false
+	}
+	project := ""
+	if r.Projects != nil {
+		project = projectFor(name, r.Projects())
+	}
+	if project == "" {
+		project, _ = os.UserHomeDir()
+	}
+	l := Link{JID: key, Name: name, Group: true, Project: project, Mode: "auto", Auto: true}
+	if SetLink(l) != nil {
+		return Link{}, false
+	}
+	r.Log("whatsapp: a group tagged you; linked it to %s", filepath.Base(project))
 	return l, true
 }
 
@@ -630,9 +652,10 @@ func strictest(a, b string) string {
 	return a
 }
 
-// recentTalk: the user typed in this chat in the last 10 minutes: a live
-// conversation, so cs only drafts.
-func recentTalk(key string) bool { return userRepliedSince(key, time.Now().Add(-10*time.Minute)) }
+// recentTalk: the user typed in this chat in the last 60 s: a live
+// conversation, so cs only drafts (10 min, then 2, made replies wait; user
+// 2026-12-14: "seconds, not minutes").
+func recentTalk(key string) bool { return userRepliedSince(key, time.Now().Add(-60*time.Second)) }
 
 // decide turns Claude's plan into a draft, an auto-sent reply, an issue or a
 // note to an open tile. Every rule that sends something lives here, in Go.
@@ -643,11 +666,13 @@ func (r *Runner) decide(d Draft, p replyPlan) {
 	}
 	set := func(f func(*Draft)) { _ = UpdateDraft(d.ID, f) }
 	log := func(what string) {
+		feed("   %s → %s", d.Chat, what)
 		appendContactLog(key, fmt.Sprintf("asked: %q → %s", clip(strings.ReplaceAll(d.Message, "\n", " / "), 80), what))
 	}
 	if p.Kind == "NONE" || strings.TrimSpace(p.Text) == "" {
 		set(func(x *Draft) { x.State, x.Kind, x.Note = "dropped", p.Kind, "nothing to answer" })
 		r.Log("whatsapp: nothing to answer")
+		feed("   %s → nothing to answer", d.Chat)
 		return
 	}
 	// Still ours? The user may have answered while Claude wrote.
@@ -658,6 +683,7 @@ func (r *Runner) decide(d Draft, p replyPlan) {
 	}
 	if userRepliedSince(key, d.At) {
 		set(func(x *Draft) { x.State, x.Note = "dropped", "you replied yourself" })
+		feed("   %s → no reply: you answered yourself", d.Chat)
 		return
 	}
 	comment := 0 // an open issue that already covers this work ask
@@ -698,7 +724,7 @@ func (r *Runner) decide(d Draft, p replyPlan) {
 		waitWhileTyping(key, d.At) // they are still writing: answer the whole thing
 	}
 	switch {
-	case p.Kind == "DRAFT":
+	case p.Kind == "DRAFT" && mode != "auto":
 		draft("")
 		return
 	case st.Mode == "off":
@@ -714,7 +740,7 @@ func (r *Runner) decide(d Draft, p replyPlan) {
 		draft("more messages came while writing")
 		return
 	case recentTalk(key):
-		draft("you were talking in this chat in the last 10 min")
+		draft("you were talking in this chat in the last minute")
 		return
 	case TooLong(p.Text) || InlineList(p.Text):
 		draft("too long to send on its own")
@@ -834,7 +860,11 @@ func (r *Runner) decide(d Draft, p replyPlan) {
 	}
 	_ = changeAuto(func(s *autoState) { s.Sent = append(s.Sent, stamp{Chat: key, At: time.Now()}) })
 	set(func(x *Draft) {
-		x.State, x.Kind, x.Reply, x.SentID, x.Note = "auto", p.Kind, p.Text, id, "sent on its own"
+		note := "sent on its own"
+		if p.Kind == "DRAFT" {
+			note = "sent on its own (Sonnet was unsure: check it)"
+		}
+		x.State, x.Kind, x.Reply, x.SentID, x.Note = "auto", p.Kind, p.Text, id, note
 	})
 	log("auto-replied: " + p.Text)
 	r.Log("whatsapp: auto-replied (%d chars)", len([]rune(p.Text)))
