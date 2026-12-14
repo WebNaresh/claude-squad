@@ -184,6 +184,18 @@ func (m *home) handleWhatsAppKey(msg tea.KeyMsg) tea.Cmd {
 			_ = whatsapp.SetLink(l)
 			p.note = l.Name + ": " + map[string]string{"auto": "simple answers go out on their own", "draft": "always a draft for you"}[l.Mode]
 		}
+	case "t", "T":
+		// a group is a client group (its clients answered without a tag)
+		// or your own team's group (members are teammates; tags only)
+		if p.focusChats && p.chat < len(links) && links[p.chat].Group {
+			l := links[p.chat]
+			l.Team, l.Auto = !l.Team, false
+			_ = whatsapp.SetLink(l)
+			p.note = l.Name + ": " + map[bool]string{
+				true:  "your team's group: members are teammates, answered only when they tag you",
+				false: "client group: clients answered without a tag if no teammate answers in 2 minutes",
+			}[l.Team]
+		}
 	case "z", "Z":
 		if d, ok := waPick(drafts, p.draft); ok && !p.focusChats && d.State == "auto" {
 			id := d.ID
@@ -499,6 +511,12 @@ func (m *home) renderWhatsAppLinked(st whatsapp.Status) []string {
 	}
 	for i, l := range links {
 		mode := map[string]string{"auto": "auto", "draft": "drafts", "off": "off"}[l.Mode]
+		switch {
+		case l.Group && l.Team:
+			mode += " · team"
+		case l.Group && !l.Auto:
+			mode += " · client group"
+		}
 		line := runewidth.Truncate(fmt.Sprintf("%s → %s · %s", l.Name, filepath.Base(l.Project), mode), waWidth-4, "…")
 		if i == p.chat && p.focusChats {
 			rows = append(rows, waSel.Render("  "+line+" "))
@@ -511,7 +529,7 @@ func (m *home) renderWhatsAppLinked(st whatsapp.Status) []string {
 	}
 	keys := "Enter send · e edit · d drop · z unsend · Tab chats · Esc\np auto-reply · f follow-ups · u unlink"
 	if p.focusChats {
-		keys = "a link · x unlink · m auto/drafts · Tab drafts · Esc\np auto-reply · f follow-ups"
+		keys = "a link · x unlink · m auto/drafts · t team/client group · Tab drafts · Esc\np auto-reply · f follow-ups"
 	}
 	return append(rows, "", waDim.Render(keys))
 }
