@@ -144,8 +144,8 @@ func TestAutoReply(t *testing.T) {
 		t.Errorf("contact notes:\n%s", notes)
 	}
 
-	// Within 3 minutes: a draft, not a second auto-send.
-	if d := settle(msg(cust, "ani fees?", false)); d.State != "ready" || !strings.Contains(d.Note, "3 min") {
+	// Seconds later: a draft, not a second auto-send (flood guard).
+	if d := settle(msg(cust, "ani fees?", false)); d.State != "ready" || !strings.Contains(d.Note, "seconds ago") {
 		t.Errorf("cap: %+v", d)
 	}
 
