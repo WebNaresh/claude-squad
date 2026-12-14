@@ -119,11 +119,13 @@ func (r *Runner) transcribeLater(cli *whatsmeow.Client, chat, id, line string, a
 		if err != nil {
 			updateRecord(chat, id, line+" (not transcribed: "+err.Error()+")")
 			r.Log("whatsapp: voice note not transcribed: %v", err)
+			r.voiceTranscribed(cli, id, "") // forget it: nothing to answer from
 			return
 		}
 		updateRecord(chat, id, line+" "+text)
 		setRecordRaw(chat, id, line+" "+raw, AudioFile(id))
 		r.Log("whatsapp: transcribed a voice note (%d chars)", len([]rune(text)))
+		r.voiceTranscribed(cli, id, text) // a linked chat: answer it now
 	}()
 }
 
