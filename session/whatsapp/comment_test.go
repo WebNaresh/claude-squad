@@ -107,6 +107,38 @@ func TestWorkAskCommentsOnOpenIssue(t *testing.T) {
 	}
 }
 
+// A linked chat in auto mode gets even an unsure (DRAFT) reply directly
+// (user, 2026-12-14: "for the linked client it should directly reply").
+func TestAutoChatSendsUnsureReply(t *testing.T) {
+	t.Setenv("CLAUDE_SQUAD_HOME", t.TempDir())
+	_ = os.MkdirAll(Dir(), 0o700)
+	project := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(project, "docs"), 0o700)
+	_ = os.WriteFile(filepath.Join(project, SupportDoc), []byte("contacts: abhyasika\n"), 0o600)
+	chat := "919284217216@s.whatsapp.net"
+	_ = SetLink(Link{JID: chat, Name: "Pradip", Project: project, Mode: "auto"})
+	_ = SetAutoMode("on")
+	var sent []string
+	sendText = func(d Draft, text string) (string, error) { sent = append(sent, text); return "S", nil }
+	waitWhileTyping = func(string, time.Time) {}
+	r := &Runner{Log: t.Logf}
+	d := Draft{ID: "p1", JID: chat, Key: chat, Chat: "Pradip", Message: "i want to know more about my abhyasika", Project: project, At: time.Now(), State: "writing"}
+	addDraft(d)
+	r.decide(d, parsePlan("DRAFT\nREPLY: sure sir, what do you want to know?"))
+	if len(sent) != 1 || ReadDrafts()[0].State != "auto" {
+		t.Fatalf("not sent directly: %v %+v", sent, ReadDrafts()[0])
+	}
+	// A chat set to drafts still asks.
+	_ = SetLink(Link{JID: chat, Name: "Pradip", Project: project, Mode: "draft"})
+	d2 := Draft{ID: "p2", JID: chat, Key: chat, Chat: "Pradip", Message: "x", Project: project, At: time.Now(), State: "writing"}
+	addDraft(d2)
+	_ = changeAuto(func(s *autoState) { s.Sent = nil })
+	r.decide(d2, parsePlan("DRAFT\nREPLY: ok sir"))
+	if len(sent) != 1 {
+		t.Error("drafts-mode chat was sent to")
+	}
+}
+
 func TestTypingHoldsBatch(t *testing.T) {
 	key := "919800000077@s.whatsapp.net"
 	setTyping(key, true, time.Now())
@@ -127,5 +159,37 @@ func TestParsePlanIssue(t *testing.T) {
 	p := parsePlan("WORK\nREPLY: haan sir\nSUMMARY: belongs there\nISSUE: #3957")
 	if p.Kind != "WORK" || p.Issue != 3957 {
 		t.Errorf("%+v", p)
+	}
+}
+
+// A group linked for auto-reply is answered by cs even while a session
+// follows it; the session is not asked to reply too.
+func TestLinkedGroupAnsweredByCS(t *testing.T) {
+	t.Setenv("CLAUDE_SQUAD_HOME", t.TempDir())
+	_ = os.MkdirAll(Dir(), 0o700)
+	g := "120363432092515014@g.us"
+	if answering(g) {
+		t.Fatal("answered while the switch is off")
+	}
+	_ = SetAutoMode("on")
+	if !answering(g) {
+		t.Fatal("a group that tags you is not answered (every group is)")
+	}
+	r := &Runner{Log: t.Logf, Projects: func() []string { return nil }}
+	l, ok := r.autoLinkGroup(g, "Kolte Group")
+	if !ok || !l.Group || l.Mode != "auto" || l.Project == "" {
+		t.Fatalf("group not linked: %+v", l)
+	}
+	_ = SetLink(Link{JID: g, Name: "Kolte Group", Group: true, Project: t.TempDir(), Mode: "draft"})
+	if answering(g) {
+		t.Fatal("drafts-mode group answered")
+	}
+	_ = SetLink(Link{JID: g, Name: "Kolte Group", Group: true, Project: t.TempDir(), Mode: "auto", Auto: true})
+	_ = SetLink(Link{JID: g}) // unlinked by the user: never again
+	if answering(g) {
+		t.Fatal("unlinked group still answered")
+	}
+	if _, ok := r.autoLinkGroup(g, "Kolte Group"); ok {
+		t.Fatal("unlinked group linked again")
 	}
 }
