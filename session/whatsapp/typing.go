@@ -10,6 +10,7 @@ package whatsapp
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,8 +20,8 @@ import (
 )
 
 const (
-	typingFresh  = 25 * time.Second // a "composing" notice counts this long
-	typingMaxHld = 3 * time.Minute  // never hold a reply longer than this
+	typingFresh  = 10 * time.Second // a "composing" notice counts this long (WhatsApp repeats it while they type)
+	typingMaxHld = 20 * time.Second // never hold a reply longer than this (user: seconds, not minutes)
 )
 
 var typing = struct {
@@ -71,7 +72,12 @@ func (r *Runner) onTyping(cli *whatsmeow.Client, e *events.ChatPresence) {
 		return
 	}
 	key := chatKey(cli, types.MessageInfo{MessageSource: e.MessageSource}).String()
-	setTyping(key, e.State == types.ChatPresenceComposing, time.Now())
+	on := e.State == types.ChatPresenceComposing
+	was := typingNow(key)
+	setTyping(key, on, time.Now())
+	if on && !was && followedChat(key) {
+		feed("… %s is typing", chatName(key, nil))
+	}
 }
 
 // markOnline asks WhatsApp for typing notices while auto-reply is dry or on.
@@ -92,4 +98,117 @@ var waitWhileTyping = func(key string, since time.Time) {
 	for typingNow(key) && time.Since(since) < typingMaxHld {
 		time.Sleep(2 * time.Second)
 	}
+}
+
+// followedChat: a chat cs answers or a session follows (typing lines for
+// other chats would only be noise in the live feed).
+func followedChat(key string) bool {
+	if watched(key) {
+		return true
+	}
+	for _, l := range ReadLinks() {
+		if l.JID == key {
+			return true
+		}
+	}
+	return false
+}
+
+// ---- what the customer sees while cs works (user, 2026-12-14: blue ticks
+// when cs is going to answer, and "typing…" while Sonnet reads) ----
+
+type seenInfo struct {
+	chat, sender types.JID
+	ids          []types.MessageID
+}
+
+var seen = struct {
+	sync.Mutex
+	m map[string]seenInfo
+}{m: map[string]seenInfo{}}
+
+// noteSeen remembers which messages to mark read when cs takes the chat up.
+func noteSeen(key, chat, sender string, ids ...string) {
+	c, err1 := types.ParseJID(chat)
+	s, err2 := types.ParseJID(sender)
+	if err1 != nil || err2 != nil {
+		return
+	}
+	seen.Lock()
+	defer seen.Unlock()
+	x := seen.m[key]
+	x.chat, x.sender = c, s
+	for _, id := range ids {
+		x.ids = append(x.ids, types.MessageID(id))
+	}
+	seen.m[key] = x
+}
+
+// answering: cs will send this chat's reply itself (so the customer may see
+// blue ticks and "typing…"); a drafts-only chat stays unread for the user.
+func answering(key string) bool {
+	if AutoMode() != "on" || contactMode(key) == "draft" || contactMode(key) == "off" {
+		return false
+	}
+	for _, l := range ReadLinks() {
+		if l.JID == key {
+			return l.Mode == "auto"
+		}
+	}
+	// Every group: a message that tags you is answered (user, 2026-12-14:
+	// "all groups, if they tag me and I'm busy, it should auto reply"),
+	// unless you unlinked that group.
+	return strings.HasSuffix(key, "@g.us") && !neverLink(key)
+}
+
+func neverLink(key string) bool {
+	for _, n := range readAuto().Never {
+		if n == key {
+			return true
+		}
+	}
+	return false
+}
+
+// presence marks the chat's messages read and shows "typing…" until the
+// returned stop is called (refreshed: WhatsApp drops it after ~25 s).
+func (r *Runner) presence(key, to string) (stop func()) {
+	seen.Lock()
+	info := seen.m[key]
+	delete(seen.m, key)
+	seen.Unlock()
+	r.mu.Lock()
+	cli := r.client
+	r.mu.Unlock()
+	jid, err := types.ParseJID(to)
+	if cli == nil || err != nil || !answering(key) {
+		return func() {}
+	}
+	if len(info.ids) > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := cli.MarkRead(ctx, info.ids, time.Now(), info.chat, info.sender); err != nil {
+			r.Log("whatsapp: mark read: %v", err)
+		}
+		cancel()
+	}
+	done := make(chan struct{})
+	go func() {
+		t := time.NewTicker(8 * time.Second)
+		defer t.Stop()
+		for {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = cli.SendChatPresence(ctx, jid, types.ChatPresenceComposing, "")
+			cancel()
+			select {
+			case <-done:
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = cli.SendChatPresence(ctx, jid, types.ChatPresencePaused, "")
+				cancel()
+				return
+			case <-t.C:
+			}
+		}
+	}()
+	var once sync.Once
+	return func() { once.Do(func() { close(done) }) }
 }
