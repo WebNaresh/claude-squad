@@ -216,6 +216,9 @@ func ListExternalSessions() ([]*ExternalSession, map[string]string, error) {
 			if isTerm {
 				// A cs project terminal: a tile titled "terminal" until Claude runs in it.
 				e.Label = "terminal"
+				if strings.HasSuffix(parts[0], WhatsAppLiveSuffix) {
+					e.Label = "WhatsApp live"
+				}
 			}
 			if parts[2] != "0" {
 				e.Clients = 1
@@ -393,6 +396,35 @@ func EnsureProjectShell(dir string, width, height int, busy func(name string) bo
 		name = base + "-" + strconv.Itoa(i)
 	}
 	return name, startShell(name, dir, width, height)
+}
+
+// WhatsAppLiveSuffix names the terminal tile that shows cs's WhatsApp live
+// feed (`cs whatsapp live`), csterm_<folder>-whatsapp-live. Its name is not
+// in the csterm_<folder>, -2, -3 sequence, so the dock never takes it.
+const WhatsAppLiveSuffix = "-whatsapp-live"
+
+// EnsureWhatsAppLive starts the WhatsApp live tile in dir unless it runs
+// already; started reports a new one. When the feed is stopped (Ctrl+C) the
+// tile stays as a shell.
+func EnsureWhatsAppLive(dir string, width, height int) (name string, started bool, err error) {
+	name = TermPrefix + sessionNameRe.ReplaceAllString(filepath.Base(dir), "-") + WhatsAppLiveSuffix
+	if exec.Command("tmux", "has-session", "-t", "="+name).Run() == nil {
+		return name, false, nil
+	}
+	cs, err := os.Executable()
+	if err != nil {
+		return "", false, err
+	}
+	shell := os.Getenv("SHELL")
+	if shell == "" {
+		shell = "/bin/zsh"
+	}
+	script := fmt.Sprintf("%q whatsapp live -n 40; exec %q -l", cs, shell)
+	if out, err := exec.Command("tmux", "new-session", "-d", "-s", name, "-c", dir,
+		"-x", strconv.Itoa(width), "-y", strconv.Itoa(height), shell, "-lc", script).CombinedOutput(); err != nil {
+		return "", false, fmt.Errorf("could not open the WhatsApp live tile: %s", strings.TrimSpace(string(out)))
+	}
+	return name, true, nil
 }
 
 // NewProjectShell always starts a fresh login shell in dir, under the first
