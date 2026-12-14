@@ -1,8 +1,6 @@
 package whatsapp
 
 import (
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -43,32 +41,19 @@ func TestForMe(t *testing.T) {
 	}
 }
 
-func TestIsYes(t *testing.T) {
-	for s, want := range map[string]bool{"YES": true, " yes.": true, "Yes": true, "NO": false, "": false, "Maybe yes": false} {
-		if isYes(s) != want {
-			t.Errorf("%q", s)
-		}
-	}
-}
-
-// A direct message in a linked chat goes: Ollama says YES → Claude writes →
-// draft "ready". History, own messages and unlinked chats get nothing.
+// A direct message in a linked chat goes: Claude writes → draft "ready";
+// Claude's NONE drops it (one Sonnet decides, no local pre-check). History, own messages and unlinked chats get nothing.
 func TestDraftFlow(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("CLAUDE_SQUAD_HOME", home)
 	_ = os.MkdirAll(Dir(), 0o700)
 	project := t.TempDir()
 
-	answer := "YES"
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"response":"` + answer + `"}`))
-	}))
-	defer srv.Close()
-	ollamaURL = srv.URL
-	ollamaModel = func() string { return "test-model" }
-
+	autoQuiet = 0
+	answer := filepath.Join(t.TempDir(), "answer")
+	_ = os.WriteFile(answer, []byte("Open Settings and press Save again.\n"), 0o600)
 	fake := filepath.Join(t.TempDir(), "claude")
-	_ = os.WriteFile(fake, []byte("#!/bin/sh\necho \"Open Settings and press Save again.\"\n"), 0o755)
+	_ = os.WriteFile(fake, []byte("#!/bin/sh\ncat "+answer+"\n"), 0o755)
 
 	client := types.NewJID("919811111111", types.DefaultUserServer)
 	_ = SetLink(Link{JID: client.String(), Name: "Client A", Project: project})
@@ -105,7 +90,7 @@ func TestDraftFlow(t *testing.T) {
 		t.Errorf("history, own and unlinked messages made drafts: %d drafts", n)
 	}
 
-	answer = "NO"
+	_ = os.WriteFile(answer, []byte("NONE\n"), 0o600)
 	r.onMessage(nil, msg("chat", client, false, time.Now()))
 	waitState("chat", "dropped")
 }
