@@ -87,6 +87,9 @@ var whatsappCmd = &cobra.Command{
 				}
 				fmt.Printf("%s  %s: %s\n", r.At.Local().Format("02 Jan 15:04"), whatsapp.DisplayFrom(r.From, names), strings.ReplaceAll(whatsapp.DisplayMentions(text, names), "\n", "\n      "))
 			}
+			if whatsapp.IsTyping(jid) {
+				fmt.Printf("… %s is typing right now: more is coming, wait a little before you answer\n", name)
+			}
 		case "transcribe":
 			if len(args) != 2 {
 				return fmt.Errorf("usage: cs whatsapp transcribe <audio file>")
@@ -227,7 +230,7 @@ var whatsappCmd = &cobra.Command{
 					}
 					chat = jid
 				}
-				fmt.Printf("auto-send off (%d stopped): this tile asks Send / Edit / Don't send again\n", whatsapp.Disallow(tile, chat))
+				fmt.Printf("auto-send off (%d stopped): this tile asks again (Send · Send + auto 3 h · Send + auto 6 h · Don't send)\n", whatsapp.Disallow(tile, chat))
 				return nil
 			}
 			if to == "" {
@@ -419,7 +422,7 @@ var whatsappCmd = &cobra.Command{
 							fmt.Printf("  %s  %s: %s\n", r.At.Local().Format("15:04"), whatsapp.DisplayFrom(r.From, names), r.Text)
 						}
 						whatsapp.MarkSeen(whatsapp.CurrentTile(), jid)
-						return fmt.Errorf("rewrite the reply for these, ask Send / Edit / Don't send again, then send (--force sends the old text anyway)")
+						return fmt.Errorf("rewrite the reply for these, ask again (Send · Send + auto 3 h · Send + auto 6 h · Don't send), then send (--force sends the old text anyway)")
 					}
 				}
 			}
