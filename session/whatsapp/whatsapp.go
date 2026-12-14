@@ -210,7 +210,14 @@ func resolve(chats []Chat, to string) (types.JID, string, []string, error) {
 	to = strings.TrimSpace(to)
 	if strings.Contains(to, "@") {
 		j, err := types.ParseJID(to)
-		return j, to, nil, err
+		name := to
+		for _, c := range chats {
+			if c.JID == to && c.Name != "" {
+				name = c.Name // reply alerts pass the JID; grants show the name
+				break
+			}
+		}
+		return j, name, nil, err
 	}
 	digits := strings.Map(func(r rune) rune {
 		if r >= '0' && r <= '9' {
@@ -433,6 +440,7 @@ func (r *Runner) step() {
 	if cli.IsLoggedIn() {
 		if time.Since(r.chatsAt) > 10*time.Minute {
 			r.saveChats(ctx, cli)
+			go r.markOnline(cli) // typing notices (typing.go)
 		}
 		r.sendQueued(ctx, cli)
 		if r.leadScanDue() {
@@ -519,6 +527,13 @@ func (r *Runner) onEvent(evt any) {
 				}
 			}
 			r.onMessage(cli, e)
+		}
+	case *events.ChatPresence:
+		r.mu.Lock()
+		cli := r.client
+		r.mu.Unlock()
+		if cli != nil {
+			r.onTyping(cli, e)
 		}
 	case *events.HistorySync:
 		r.mu.Lock()
