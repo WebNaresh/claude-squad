@@ -510,6 +510,7 @@ func (m *home) Init() tea.Cmd {
 		refreshServers(""),
 		serversTick(serversEvery),
 		autoTick(),
+		m.ensureWhatsAppLive(),
 	)
 }
 
@@ -846,6 +847,11 @@ func (m *home) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.setExternalSessions(msg.sessions)
 		m.list.SelectExternal(msg.id)
 		return m, m.autoFocus()
+	case liveTileMsg:
+		if msg.sessions != nil {
+			m.setExternalSessions(msg.sessions)
+		}
+		return m, nil
 	case sessionStartedMsg:
 		m.setExternalSessions(msg.sessions)
 		m.list.SelectExternal(msg.name)
