@@ -263,6 +263,9 @@ func (r *Runner) onReply(cli *whatsmeow.Client, evt *events.Message, chat string
 		}
 		forUser = forMe(ci, me, cli.Store.LID)
 	}
+	if forUser && answering(chat) {
+		return // cs answers it (autoreply.go); the tile is not asked to
+	}
 	tile := route(watches, quoted, []string{info.Sender.User, info.SenderAlt.User}, forUser, info.IsGroup)
 	if tile == "" {
 		return
