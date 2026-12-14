@@ -147,7 +147,7 @@ var writeFollowUp = func(claude, project, key, name string, quiet time.Duration,
 		"how to start, said they want to use it) and never got going, or the developer owed them an answer or a link and the chat stopped. "+
 		"NONE if: an active customer whose question was settled, they said no or chose something else, a friend or family, not about this product, "+
 		"or the last message closed the matter.\n\n"+
-		"For a LEAD write follow-up number %d, "+voiceRules+
+		"For a LEAD write follow-up number %d, "+guideRule+voiceRules+
 		"It is a friendly nudge, not a sales pitch: pick up where the chat stopped; if the developer owed them something, say it's ready or ask the one thing needed; "+
 		"you may name ONE feature of this product (from the playbook) that fits what they asked about, with its guide link or YouTube video, in a few words. No prices or discounts unless the playbook gives them, no pressure, no \"just following up\".\n\n"+
 		"Output: first line exactly LEAD or NONE. For LEAD a second line \"REPLY: <the follow-up>\". For NONE a second line \"WHY: <a few words>\".",
