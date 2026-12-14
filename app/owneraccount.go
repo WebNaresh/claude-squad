@@ -158,6 +158,11 @@ var emailRe = regexp.MustCompile(`[\w.+-]+@[\w.-]+`)
 // question isn't answered twice while Claude redraws.
 var answeredOwner = map[string]time.Time{}
 
+// lastAnswer: the question (choice and keys) cs last answered in each tile.
+// The same one still on screen soon after means Claude hasn't redrawn yet
+// (a loaded Mac): wait longer, or the keys land in the next question.
+var lastAnswer = map[string]seenDialog{}
+
 // dialogSeen: since when each tile has shown the same question with the
 // same option highlighted. cs answers only once it sat still, so it never
 // presses keys while the user is moving through it (2026-12-08 23:14: both
@@ -170,7 +175,16 @@ type seenDialog struct {
 var dialogSeen = map[string]seenDialog{}
 
 const (
+	// dialogSettle: the wait when the user pressed a key in this tile from
+	// userNear before the question opened; dialogQuick when they didn't
+	// (14 Dec 13:58: two questions x (3s settle + 3s pause) = ~8s per tile
+	// felt slow).
 	dialogSettle  = 3 * time.Second
+	dialogQuick   = time.Second
+	userNear      = time.Second
+	answerPause   = 2 * time.Second // after answering, before reading the tile again
+	staleWindow   = 15 * time.Second
+	staleWait     = 5 * time.Second // the question just answered, still on screen
 	limitMenuWait = 45 * time.Second
 )
 
@@ -182,7 +196,17 @@ func dialogSettled(name string, keys []string, choice string, now time.Time) boo
 		dialogSeen[name] = seenDialog{sig, now}
 		return false
 	}
-	return now.Sub(dialogSeen[name].since) >= waitFor(choice)
+	since := dialogSeen[name].since
+	wait := waitFor(choice)
+	if a, ok := lastAnswer[name]; ok && a.sig == sig && now.Sub(a.since) < staleWindow {
+		return now.Sub(since) >= staleWait
+	}
+	if wait == dialogSettle && !userKeyAt(name).After(since.Add(-userNear)) {
+		// No key from the user since shortly before the question opened
+		// (the "continue" they typed to open it is older than that).
+		wait = dialogQuick
+	}
+	return now.Sub(since) >= wait
 }
 
 // waitFor: how long a question must sit untouched before cs answers it.
@@ -292,7 +316,7 @@ func answerOwnerDialogs(now time.Time) {
 		if !strings.HasPrefix(name, session.ExternalPrefix) {
 			continue
 		}
-		if now.Sub(answeredOwner[name]) < 3*time.Second {
+		if now.Sub(answeredOwner[name]) < answerPause {
 			continue
 		}
 		screen := session.PaneScreen(name)
@@ -333,6 +357,7 @@ func answerOwnerDialogs(now time.Time) {
 			continue
 		}
 		answeredOwner[name] = now
+		lastAnswer[name] = seenDialog{choice + "|" + strings.Join(keys, ","), now}
 		if err := session.SendKeys(name, keys...); err != nil {
 			continue
 		}
