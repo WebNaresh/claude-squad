@@ -260,3 +260,31 @@ func TestGrants(t *testing.T) {
 		t.Fatal("not disallowed")
 	}
 }
+
+func TestBookedGrantStartsWhenTileOpens(t *testing.T) {
+	watchHome(t)
+	old := tileAlive
+	defer func() { tileAlive = old }()
+	open := map[string]bool{"cc_ps_i3923": true}
+	tileAlive = func(tile string) bool { return open[tile] }
+	Book("cc_ps_i3925", sagar, "Rohit", 6*time.Hour)
+	Allow("cc_ps_i3923", sagar, "Rohit", time.Hour) // a write must keep the booking
+	if _, ok := Allowed("cc_ps_i3925", sagar); ok {
+		t.Fatal("booking allowed before its tile opened")
+	}
+	if b := Booked(); len(b) != 1 || b[0].For != 6*time.Hour {
+		t.Fatalf("booking lost: %+v", b)
+	}
+	open["cc_ps_i3925"] = true
+	g, ok := Allowed("cc_ps_i3925", sagar)
+	if !ok || time.Until(g.Until) < 5*time.Hour || time.Until(g.Until) > 6*time.Hour {
+		t.Fatalf("booking didn't start on open: %+v ok=%v", g, ok)
+	}
+	if len(Booked()) != 0 {
+		t.Fatal("still listed as booked after starting")
+	}
+	Book("cc_ps_i3930", sagar, "Rohit", time.Hour)
+	if Disallow("cc_ps_i3930", "") != 1 || len(Booked()) != 0 {
+		t.Fatal("booking not cancelled by --off")
+	}
+}
