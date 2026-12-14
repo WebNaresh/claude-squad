@@ -808,3 +808,8 @@ Entry format: what the user saw → cause → fix → guard (test or log line) �
 - **Seen:** the #3927 tile asked "Reply Rajan" with Send / Edit / Don't send only, no `Send + auto 3 h` / `Send + auto 6 h`, though the doc and skill require those four options.
 - **Why:** cs's own reply alert typed into the tile (`session/whatsapp/watch.go`) said "ask Send / Edit / Don't send"; that line in the prompt beat the doc. The NOT SENT error in `whatsappcmd.go` and `~/.claude/hooks/whatsapp-ask-gate.sh` said the same.
 - **Fix:** those three and the `allow --off` message now name the four options in order, and the alert says to run `cs whatsapp allow --to <chat> --hours 3|6` before sending on an auto pick. The alert passes the chat's JID, so `resolve` now finds the chat name for a JID (grants showed `1203…@g.us` otherwise; `TestResolveJIDKeepsName`). Check again here if a tile drops the auto options: grep for "Don't send" in prompts cs or the hooks send.
+
+## Ctrl+G locked a tile behind a VS Code tab (2026-12-14 13:07)
+
+- **Seen:** the #3956 tile showed "Save and close the editor to continue…" and ignored typing. `keys.log`: ctrl+g sent to the tile at 13:07:29; Claude Code's `chat:externalEditor` opened the prompt with `code -w` and waits for the tab to close. Ctrl+C does not cancel it.
+- **Fix:** `sendKey` (`app/livepane.go`) drops ctrl+g when the pane runs Claude (`runsClaude`: tmux `pane_current_command` is Claude's version title, claude or node); a shell tile still gets it (ctrl+g cancels a ctrl+r search). `activity.log` says "ctrl+g not sent". Tests: `TestCtrlGNotSentToTile`, `TestClaudeProcess`. A full-screen tmux attach still passes keys raw. Already stuck: close the `claude-prompt-….md` tab in VS Code.
