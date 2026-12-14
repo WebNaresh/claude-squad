@@ -71,6 +71,9 @@ func TestDeliverReplies(t *testing.T) {
 	storeMessages(sagar, Record{ID: "d", At: now.Add(3 * time.Second), From: "Sagar", Text: "thanks", For: "cc_ps_3"})
 	typeInto = func(string, string) error { return errors.New("no tile") }
 	r.Claude = "/nonexistent-claude"
+	oldRetry := claudeRetry
+	claudeRetry = nil
+	defer func() { claudeRetry = oldRetry }()
 	r.deliverReplies(sagar, "cc_ps_3")
 	found := false
 	for _, d := range ReadDrafts() {
