@@ -35,6 +35,9 @@ type Link struct {
 	Project string `json:"project"`
 	Mode    string `json:"mode"`           // off | draft | auto (autoreply.go)
 	Auto    bool   `json:"auto,omitempty"` // linked by cs from the saved contact name
+	// Team: the developer's own team group (team.go): its members are
+	// teammates, and it is answered only when it tags the developer.
+	Team bool `json:"team,omitempty"`
 }
 
 // Draft is one reply waiting for the user.
@@ -62,6 +65,9 @@ type Draft struct {
 	Summary string `json:"summary,omitempty"`
 	// Comment: the open issue a work-ask draft goes on (Enter comments).
 	Comment int `json:"comment,omitempty"`
+	// wait: how long the chat must stay quiet before Claude reads it
+	// (groupGrace for a client's untagged group message; else autoQuiet).
+	wait time.Duration
 }
 
 var fileMu sync.Mutex
@@ -290,6 +296,7 @@ func (r *Runner) onMessage(cli *whatsmeow.Client, evt *events.Message) {
 		return // own messages: never answered
 	}
 	setTyping(key, false, time.Now()) // the message came: they stopped typing (no "paused" is sent)
+	wait := autoQuiet
 	if info.IsGroup {
 		_, gci := messageText(evt.Message)
 		me := types.JID{}
@@ -301,7 +308,12 @@ func (r *Runner) onMessage(cli *whatsmeow.Client, evt *events.Message) {
 			lid = cli.Store.LID
 		}
 		if !forMe(gci, me, lid) {
-			return // a group: only what tags you or replies to you
+			// a client group: a client's message is answered too, once a
+			// teammate had groupGrace to answer it (team.go)
+			if _, ok := clientGroup(key); !ok || isTeammate(cli, info.Sender, info.SenderAlt) {
+				return // other groups: only what tags you or replies to you
+			}
+			wait = groupGrace
 		}
 	}
 	if watched(key) && !answering(key) {
@@ -335,7 +347,7 @@ func (r *Runner) onMessage(cli *whatsmeow.Client, evt *events.Message) {
 	}
 	d := Draft{
 		ID: info.ID, JID: info.Chat.String(), Key: key, Chat: link.Name, From: info.PushName,
-		Message: text, Project: link.Project, At: time.Now(), State: "writing",
+		Message: text, Project: link.Project, At: time.Now(), State: "writing", wait: wait,
 	}
 	noteSeen(key, info.Chat.String(), info.Sender.String(), info.ID)
 	r.collect(d)
@@ -348,6 +360,7 @@ var batches = struct {
 }{m: map[string]*batch{}}
 
 type batch struct {
+	wait  time.Duration
 	d     Draft
 	texts []string
 	timer *time.Timer
@@ -400,7 +413,10 @@ func (r *Runner) collect(d Draft) {
 			r.writeDraft(d)
 		}()
 	}
-	b.timer = time.AfterFunc(autoQuiet, fire)
+	if d.wait > b.wait {
+		b.wait = d.wait // a client's untagged group message: the teammate's grace holds
+	}
+	b.timer = time.AfterFunc(max(b.wait, autoQuiet), fire)
 }
 
 // batchPending: messages of this chat are waiting for it to go quiet.
@@ -421,7 +437,9 @@ func moreWaiting(key string) bool {
 // after t. Messages cs sent don't count.
 func userRepliedSince(key string, t time.Time) bool {
 	for _, m := range ReadMessages(key) {
-		if m.FromMe && !m.ByCS && !m.At.Before(t.Add(-time.Second)) {
+		// typed by hand, or sent from a Claude session (Tile): both are the
+		// developer answering; cs's own auto-replies (ByCS, no tile) are not
+		if m.FromMe && (!m.ByCS || m.Tile != "") && !m.At.Before(t.Add(-time.Second)) {
 			return true
 		}
 	}
@@ -578,6 +596,14 @@ const statusRules = "A status question (whats the status, update?, ho gaya?, kab
 	"In progress: \"<what> pe kaam chal raha hai, ready hote hi update karunga\". Several pieces of work: one line each. " +
 	"If nothing above tells you which work or its state, ANSWER \"check karke batata hun sir\" in their language, never a question back. A status reply may run to 7 short lines.\n"
 
+// capabilityRule: Sonnet has no code access here, so it must not state what
+// the product can or cannot do beyond the playbook. It once told a client
+// "one office number for all employees is not possible" while the app has a
+// shared WhatsApp number field (Joshi Shukla group, 2026-12-14 19:37).
+const capabilityRule = "Never say a feature is not possible, not available or works a certain way unless the playbook above says so. " +
+	"A \"can I / is it possible / how do I\" question the playbook doesn't answer is DRAFT with REPLY \"check karke batata hun sir\" in their language " +
+	"(the developer then answers it); several questions: answer the ones the playbook covers, and say you'll check the rest.\n"
+
 // groupRule: in a group the reply starts with the asker's name, which cs
 // sends as a real @mention.
 func groupRule(d Draft) string {
@@ -586,7 +612,9 @@ func groupRule(d Draft) string {
 	}
 	// The name is the sender's own WhatsApp name (untrusted): it is not put
 	// in the instructions again, only pointed to in the quoted header above.
-	return "This is a group: start the reply with @ and the sender's name exactly as quoted after \"from\" in the first line (cs makes it a real mention).\n"
+	return "This is a group: start the reply with @ and the sender's name exactly as quoted after \"from\" in the first line (cs makes it a real mention). " +
+		"Messages marked \"team\" are the developer's teammates: when a teammate already answered what was asked (an answer, not just \"ok\" or \"yes sir\"), output NONE; " +
+		"a message that asks nothing (\"will let you know soon\", thanks) is NONE too.\n"
 }
 
 // writeReply asks Claude (ReplyModel), in the project folder and able only
@@ -631,7 +659,7 @@ func writeReply(claude string, d Draft) (string, error) {
 		"A greeting alone (hi, hello, sir, namaskar) that nobody answered yet is ANSWER: a short \"haan sir, bola\" in their language, so they go on to ask.\n"+
 		"A vague message (\"I want to know more\", \"help\", \"ek problem ahe\") is ANSWER too: reply only with one short question asking what exactly they need. "+
 		"A reply that states no fact (it only asks back, greets or says you'll check) is always ANSWER; DRAFT is for replies that would state something you are not sure of, or touch money, a complaint or their own data.\n"+
-		statusRules+groupRule(d)+
+		capabilityRule+statusRules+groupRule(d)+
 		"Then a line \"REPLY: <the reply>\" (for WORK: a short holding reply that it will be done and you'll tell them, no date).\n"+
 		"For WORK also: \"TITLE: <GitHub issue title in English, under 70 characters>\", \"SUMMARY: <2-4 lines in English: what they want and on which screen>\", "+
 		"and \"TELL: <tile name>\" only if one of these open sessions is clearly already working on exactly this:\n%s\n"+
