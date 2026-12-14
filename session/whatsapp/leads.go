@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"go.mau.fi/whatsmeow/types"
 )
 
 const (
@@ -442,6 +444,20 @@ func (r *Runner) taggedMe(msgs []Record) []Record {
 	return nil
 }
 
+// clientAsks keeps the messages from people outside the team (team.go).
+func (r *Runner) clientAsks(msgs []Record) []Record {
+	r.mu.Lock()
+	cli := r.client
+	r.mu.Unlock()
+	var out []Record
+	for _, m := range msgs {
+		if j, err := types.ParseJID(m.Sender); err == nil && m.Sender != "" && !isTeammate(cli, j) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
 // answerChat collects a linked chat's unanswered messages for a reply.
 // replace drops a draft still waiting for them; otherwise such a chat is
 // left alone (it is being handled).
@@ -454,7 +470,13 @@ func (r *Runner) answerChat(key string, maxAge time.Duration, replace bool) {
 	}
 	msgs := unanswered(ReadMessages(key), time.Now(), maxAge)
 	if link.Group {
-		msgs = r.taggedMe(msgs) // in a group only what tags you
+		if tagged := r.taggedMe(msgs); len(tagged) > 0 {
+			msgs = tagged
+		} else if _, client := clientGroup(key); client {
+			msgs = r.clientAsks(msgs) // a client group: the clients' own messages
+		} else {
+			msgs = nil // other groups: only what tags you
+		}
 	}
 	if link.Project == "" || len(msgs) == 0 || link.Mode == "off" || (watched(key) && !answering(key)) || batchPending(key) {
 		return
