@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -35,6 +37,8 @@ var whatsappCmd = &cobra.Command{
 		"history [name|number] [-n 20]: what cs sent there, and from which Claude session (tile, session id, project).\n" +
 		"watching: chats whose replies go to a Claude tile. unwatch <name|number>: stop that (no name, inside a tile: all of its chats).\n" +
 		"leads [on|off|now]: lead follow-up: a chat about a project that went quiet 3+ days gets a nudge as a draft (never sent on its own); now = look today instead of at the next hourly check. No argument: the switch and the last week's follow-ups.\n" +
+		"link <chat> <project> [auto|draft|off]: tie a chat to a project so cs answers it (auto = simple answers go out; draft = always ask); project \"-\" unlinks.\n" +
+		"live [-n 30]: the live feed of auto-reply: messages in, typing, Sonnet's decision, what was sent and by which session. Keep it open in a terminal tile.\n" +
 		"autoreply [off|dry|on]: customer auto-reply (docs/whatsapp-support.md in each project). No argument: the switch, linked chats and what cs did in the last 24 h.\n" +
 		"unlink: log cs out of WhatsApp (Ctrl+Space B links it again).",
 	Args: cobra.MinimumNArgs(1),
@@ -54,6 +58,66 @@ var whatsappCmd = &cobra.Command{
 			if st.State != "linked" {
 				fmt.Println("link it: press Ctrl+Space then B in cs and scan the QR with WhatsApp → Linked devices")
 			}
+		case "link":
+			if len(args) < 3 {
+				return fmt.Errorf("usage: cs whatsapp link <name|number> <project folder> [auto|draft|off]  (project \"-\" unlinks)")
+			}
+			jid, name, err := whatsapp.ResolveChat(args[1])
+			if err != nil {
+				return err
+			}
+			project, mode := args[2], "draft"
+			if len(args) > 3 {
+				mode = args[3]
+			}
+			if mode != "auto" && mode != "draft" && mode != "off" {
+				return fmt.Errorf("mode is auto, draft or off, not %q", mode)
+			}
+			if project == "-" {
+				if err := whatsapp.SetLink(whatsapp.Link{JID: jid}); err != nil {
+					return err
+				}
+				fmt.Printf("%s unlinked: cs no longer answers it\n", name)
+				return nil
+			}
+			if abs, err := filepath.Abs(project); err == nil {
+				project = abs
+			}
+			if st, err := os.Stat(project); err != nil || !st.IsDir() {
+				return fmt.Errorf("no project folder at %s", project)
+			}
+			group := strings.HasSuffix(jid, "@g.us")
+			if err := whatsapp.SetLink(whatsapp.Link{JID: jid, Name: name, Group: group, Project: project, Mode: mode}); err != nil {
+				return err
+			}
+			fmt.Printf("%s → %s (%s). Notes for how to reply to them: %s\n", name, filepath.Base(project), mode, whatsapp.ContactNotesPath(jid))
+			if whatsapp.AutoMode() == "off" && mode == "auto" {
+				fmt.Println("auto-reply is off, so this chat gets drafts until: cs whatsapp autoreply on")
+			}
+			if group {
+				fmt.Println("in a group cs answers only messages that tag you or reply to you")
+			}
+			if mode != "off" {
+				if err := whatsapp.RequestAnswer(jid); err == nil {
+					fmt.Println("if their last message (under 1 h old) is still unanswered, cs answers it now; watch: cs whatsapp live")
+				}
+			}
+		case "live":
+			n, _ := cmd.Flags().GetInt("n")
+			fmt.Println("WhatsApp live · ← in  → out  … typing")
+			fmt.Printf("auto-reply %s · follow-ups %s\n", whatsapp.AutoMode(), map[bool]string{true: "on", false: "off"}[whatsapp.LeadsOn()])
+			lines := whatsapp.FeedTail(n)
+			for _, l := range lines {
+				fmt.Println(l)
+			}
+			if len(lines) == 0 {
+				fmt.Println("nothing yet: waiting for the next message")
+			}
+			stop := make(chan struct{})
+			sig := make(chan os.Signal, 1)
+			signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+			go func() { <-sig; close(stop) }()
+			whatsapp.FollowFeed(os.Stdout, stop)
 		case "read":
 			q := strings.Join(args[1:], " ")
 			if q == "" {
