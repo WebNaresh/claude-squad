@@ -126,7 +126,9 @@ func TestMorningAnswers(t *testing.T) {
 func TestScheduleLater(t *testing.T) {
 	project, _, now := campSetup(t)
 	key := "918237383964@s.whatsapp.net"
-	_ = changeCamp(func(s *campState) { s.Leads[key] = &CampLead{Key: key, Project: project, Step: 1, Talking: true, NextAt: now.AddDate(0, 0, 2)} })
+	_ = changeCamp(func(s *campState) {
+		s.Leads[key] = &CampLead{Key: key, Project: project, Step: 1, Talking: true, NextAt: now.AddDate(0, 0, 2)}
+	})
 	p := parsePlan("ANSWER\nREPLY: theek hai sir, plan kab khatam hoga?\nFOLLOWUP: 2027-11-30")
 	if p.FollowUp.IsZero() {
 		t.Fatal("FOLLOWUP not parsed")
@@ -139,5 +141,35 @@ func TestScheduleLater(t *testing.T) {
 	}
 	if scheduleLater(key, now.AddDate(-1, 0, 0), "x") != "" {
 		t.Error("a past date must be ignored")
+	}
+}
+
+// The chat going quiet after "later" must not pull the follow-up back to a
+// 2-day nudge (Abhishek Jagtap: saved 15 Nov 2027, then next_at 17 Dec 2026).
+// A new message from them after the later clears it.
+func TestLaterSurvivesQuiet(t *testing.T) {
+	project, _, now := campSetup(t)
+	key := "918237383964@s.whatsapp.net"
+	sentAt := now.Add(-2 * time.Hour)
+	_ = changeCamp(func(s *campState) {
+		s.Leads[key] = &CampLead{Key: key, Project: project, Step: 1, Talking: true, NextAt: now.AddDate(0, 0, 2),
+			Sent: []CampMsg{{Step: 1, At: sentAt, Text: "kitni seats hain sir", Reply: true}}}
+	})
+	storeMessages(key, Record{ID: "a", At: sentAt.Add(time.Minute), Text: "use ur software after one year, close this lead"})
+	later := time.Date(2027, 11, 15, 11, 0, 0, 0, ist)
+	if scheduleLater(key, later, "after one year") == "" {
+		t.Fatal("not saved")
+	}
+	storeMessages(key, Record{ID: "b", At: now.Add(5 * time.Minute), FromMe: true, Text: "done thanks sir"})
+	*now = now.Add(10 * time.Minute)
+	settleCampaign()
+	if l := readCamp().Leads[key]; !l.NextAt.Equal(later) {
+		t.Fatalf("quiet chat moved the later date to %v", l.NextAt)
+	}
+	*now = now.Add(2 * time.Hour)
+	storeMessages(key, Record{ID: "c", At: *now, Text: "sir abhi demo chahiye"})
+	settleCampaign()
+	if l := readCamp().Leads[key]; !l.LaterAt.IsZero() || l.NextAt.Year() != 2026 {
+		t.Errorf("a new message must clear the later date: %+v", l)
 	}
 }
