@@ -27,6 +27,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -384,6 +385,9 @@ func CallTask(name, phone, what string) (string, error) {
 		busy, calErr = calBusy(now)
 	}
 	at := calFreeSlot(now, busy)
+	if t, ok := theirTime(what, now); group && ok {
+		at = t // the group named the time (Kolte "Sir 4 PM for team Gst")
+	}
 	done := ""
 	if connected && calErr == nil {
 		calErr = calDo("POST", "/calendars/primary/events", map[string]any{
@@ -438,3 +442,35 @@ var callPromiseRe = regexp.MustCompile(`(?i)(\bcall (karta|karti|karunga|karenge
 var callTimeRe = regexp.MustCompile(`(?i)(\b\d{1,2}(:\d{2})?\s*(am|pm|baje|vajta)\b|\b(tomorrow|kal|udya|udyaa|parso)\b|बजे|वाजता)`)
 
 func callPromise(text string) bool { return callPromiseRe.MatchString(text) }
+
+// theirTimeRe: "Their message: … 4 PM …" (added by the auto-reply for a group).
+var theirTimeRe = regexp.MustCompile(`(?i)Their message:.*?\b(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|baje|vajta)\b`)
+
+// theirTime: the time a group's client gave, today in IST (tomorrow when it
+// has passed or they said kal / tomorrow / udya). "4 baje" means 4 PM (1-7
+// baje is office afternoon).
+func theirTime(what string, now time.Time) (time.Time, bool) {
+	m := theirTimeRe.FindStringSubmatch(what)
+	if m == nil {
+		return time.Time{}, false
+	}
+	h, _ := strconv.Atoi(m[1])
+	min, _ := strconv.Atoi(m[2])
+	ampm := strings.ToLower(m[3])
+	if h > 23 || min > 59 {
+		return time.Time{}, false
+	}
+	if (ampm == "pm" || ((ampm == "baje" || ampm == "vajta") && h >= 1 && h <= 7)) && h < 12 {
+		h += 12
+	}
+	if ampm == "am" && h == 12 {
+		h = 0
+	}
+	n := now.In(ist)
+	t := time.Date(n.Year(), n.Month(), n.Day(), h, min, 0, 0, ist)
+	msg := strings.ToLower(what[strings.Index(what, "Their message:"):])
+	if t.Before(n) || strings.Contains(msg, "tomorrow") || strings.Contains(msg, " kal") || strings.Contains(msg, "udya") {
+		t = t.AddDate(0, 0, 1)
+	}
+	return t, true
+}
