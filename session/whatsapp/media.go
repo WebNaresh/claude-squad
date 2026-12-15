@@ -233,6 +233,22 @@ func transcribe(ctx context.Context, audio string) (string, string, error) {
 	if text == "" {
 		return "", "", fmt.Errorf("no speech heard")
 	}
+	// Forced (cs transcribe --sarvam): any language goes to Sarvam, the more
+	// accurate text when whisper's is not good enough (user, 2026-12-15: a
+	// Hindi/Marathi call recording). No key or a failure is an error, never
+	// whisper's text passed off as Sarvam's.
+	if os.Getenv("CS_SARVAM") == "force" {
+		key := sarvamKey()
+		if key == "" {
+			return "", "", fmt.Errorf("--sarvam needs a Sarvam key: save it with  cs sarvam YOUR_KEY  (dashboard.sarvam.ai → API keys)")
+		}
+		s, err := sarvamTranscribe(ctx, ffmpeg, wav.Name(), key)
+		if err != nil {
+			return "", "", err
+		}
+		transcribeLog("whatsapp: transcribed by Sarvam on request (%s of audio, paid)", wavLength(wav.Name()))
+		return s, text, nil
+	}
 	// Hindi: Sarvam's text (user's choice, paid); on any failure whisper's.
 	if mostlyDevanagari(text) && os.Getenv("CS_SARVAM") != "off" {
 		if key := sarvamKey(); key != "" {
@@ -415,7 +431,7 @@ func VoiceSetup() string {
 	case sarvamKey() != "":
 		s += " · Hindi by Sarvam (paid, audio leaves this Mac)"
 	default:
-		s += " · Sarvam off: no key (SARVAM_API_KEY or " + filepath.Join(Dir(), "sarvam-key") + ")"
+		s += " · Sarvam off: no key (cs sarvam <key>)"
 	}
 	return s
 }
