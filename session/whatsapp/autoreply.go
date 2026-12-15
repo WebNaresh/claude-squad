@@ -424,7 +424,7 @@ type replyPlan struct {
 
 // labelRe: the label alone on its line, upper case ("Answer is in the
 // guide…" or "None of the guides…" is narration, never a label).
-var labelRe = regexp.MustCompile(`^(ANSWER|DRAFT|WORK|CALL|NONE|NO_REPLY):?$`)
+var labelRe = regexp.MustCompile(`^(ANSWER|DRAFT|WORK|CALL|REACT|NONE|NO_REPLY):?$`)
 
 // parsePlan reads Claude's labelled output. Anything it can't read is a
 // draft: nothing unclear is ever sent.
@@ -473,7 +473,7 @@ func parsePlan(out string) replyPlan {
 	}
 	p.Text = strings.TrimSpace(p.Text)
 	p.Summary = strings.TrimSpace(p.Summary)
-	if p.Kind != "NONE" && p.Text == "" {
+	if p.Kind != "NONE" && p.Kind != "REACT" && p.Text == "" {
 		return replyPlan{Kind: "DRAFT", Text: strings.TrimSpace(strings.Join(lines[1:], "\n"))}
 	}
 	if p.Kind == "WORK" && p.Title == "" && p.Issue == 0 {
@@ -703,7 +703,7 @@ func (r *Runner) decide(d Draft, p replyPlan) {
 		feed("   %s → %s", d.Chat, what)
 		appendContactLog(key, fmt.Sprintf("asked: %q → %s", clip(strings.ReplaceAll(d.Message, "\n", " / "), 80), what))
 	}
-	if p.Kind == "NONE" || strings.TrimSpace(p.Text) == "" {
+	if p.Kind == "NONE" || (p.Kind != "REACT" && strings.TrimSpace(p.Text) == "") {
 		set(func(x *Draft) { x.State, x.Kind, x.Note = "dropped", p.Kind, "nothing to answer" })
 		r.Log("whatsapp: nothing to answer")
 		feed("   %s → nothing to answer", d.Chat)
@@ -754,6 +754,27 @@ func (r *Runner) decide(d Draft, p replyPlan) {
 		}
 	}
 	mode := strictest(link.Mode, contactMode(key))
+	if p.Kind == "REACT" && campaignReplyRule(key) != "" {
+		draft("they answered your campaign message: it needs words, not a 👍") // campaign.go
+		return
+	}
+	if p.Kind == "REACT" {
+		// a note, "ok", "thanks": a 👍 says it was seen, no words needed (user,
+		// 2026-12-15: Prajakta's "in kolte gst meeting kindly highlight…"
+		// got a "check karke batata hun sir" draft). Harmless, so it goes in
+		// draft-mode chats too; never when cs or the chat is switched off.
+		if st.Mode == "off" || mode == "off" {
+			set(func(x *Draft) { x.State, x.Kind, x.Note = "dropped", p.Kind, "a 👍 fits; auto-reply is off" })
+			return
+		}
+		if err := reactTo(d, key); err != nil {
+			draft("a 👍 fits, but it failed: " + err.Error())
+			return
+		}
+		set(func(x *Draft) { x.State, x.Kind, x.Reply, x.Note = "auto", p.Kind, "👍", "reacted on its own" })
+		log("reacted 👍")
+		return
+	}
 	if p.Kind != "DRAFT" && mode == "auto" && st.Mode != "off" {
 		waitWhileTyping(key, d.At) // they are still writing: answer the whole thing
 	}
@@ -785,7 +806,7 @@ func (r *Runner) decide(d Draft, p replyPlan) {
 	case p.Kind != "CALL" && callPromise(p.Text):
 		draft("promises a call or meeting: you only call as the last option") // user, 2026-12-15
 		return
-	case p.Kind == "CALL" && callTimeRe.MatchString(p.Text):
+	case callTimeHeld(d, p):
 		draft("promises the call at a time: the customer is never told one")
 		return
 	case secretRe.MatchString(p.Text + "\n" + p.Title + "\n" + p.Summary):
@@ -909,6 +930,9 @@ func (r *Runner) decide(d Draft, p replyPlan) {
 		if what == "" {
 			what = clip(oneLine(d.Message), 300)
 		}
+		if strings.HasSuffix(d.JID, "@g.us") && callTimeRe.MatchString(d.Message) {
+			what += "\nTheir message: " + clip(oneLine(d.Message), 200) // CallTask books at their time
+		}
 		done, err := callTask(d.Chat, key, what)
 		if err != nil {
 			draft("they need a call, but the call task failed: " + err.Error())
@@ -966,4 +990,33 @@ func neverSaid(text, project string) string {
 		}
 	}
 	return ""
+}
+
+// callTimeHeld: a CALL reply that names a time is held for the developer,
+// except in a group confirming the time the client just gave (user,
+// 2026-12-15, Kolte "Sir 4 PM for team Gst": "it should be from automatic
+// WhatsApp reply"). A time cs picks itself is always held.
+func callTimeHeld(d Draft, p replyPlan) bool {
+	if p.Kind != "CALL" || !callTimeRe.MatchString(p.Text) {
+		return false
+	}
+	return !(strings.HasSuffix(d.JID, "@g.us") && callTimeRe.MatchString(d.Message))
+}
+
+// reactTo puts a 👍 on the draft's (last) message; swapped in tests.
+var reactTo = func(d Draft, key string) error {
+	sender := d.JID
+	for _, m := range ReadMessages(key) {
+		if m.ID == d.ID && m.Sender != "" {
+			sender = m.Sender
+		}
+	}
+	res, err := QueueReaction(d.JID, d.ID, sender, d.From, "👍", 30*time.Second)
+	if err != nil {
+		return err
+	}
+	if !res.OK {
+		return fmt.Errorf("%s", res.Error)
+	}
+	return nil
 }
