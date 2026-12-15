@@ -246,6 +246,9 @@ func captureTile(j gridJob, w, h int) ui.GridTile {
 	if j.dup {
 		t.Stage = "⚠ same conversation open in 2 tiles · close one"
 	}
+	if e.Label == whatsAppLiveLabel {
+		t.Button, t.ButtonGo = liveButton()
+	}
 	if e.Kind == session.KindTerminal {
 		md, version := e.Conversation()
 		t.Status = "view only"
