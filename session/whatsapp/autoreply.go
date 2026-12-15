@@ -754,8 +754,8 @@ func (r *Runner) decide(d Draft, p replyPlan) {
 		}
 	}
 	mode := strictest(link.Mode, contactMode(key))
-	if p.Kind == "REACT" && campaignReplyRule(key) != "" {
-		draft("they answered your campaign message: it needs words, not a 👍") // campaign.go
+	if p.Kind == "REACT" && campaignReplyRule(key) != "" && lastOursAsked(key) {
+		draft("they answered your question: it needs words, not a 👍") // campaign.go
 		return
 	}
 	if p.Kind == "REACT" {
@@ -802,6 +802,9 @@ func (r *Runner) decide(d Draft, p replyPlan) {
 		return
 	case neverSaid(p.Text, d.Project) != "":
 		draft(neverSaid(p.Text, d.Project)) // the playbook forbids that word in anything sent out
+		return
+	case repeatedLine(key, p.Text) != "":
+		draft("repeats a line already sent in this chat: a person never says it twice") // campaign.go
 		return
 	case p.Kind != "CALL" && callPromise(p.Text):
 		draft("promises a call or meeting: you only call as the last option") // user, 2026-12-15
