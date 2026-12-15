@@ -38,7 +38,7 @@ var whatsappCmd = &cobra.Command{
 		"history [name|number] [-n 20]: what cs sent there, and from which Claude session (tile, session id, project).\n" +
 		"watching: chats whose replies go to a Claude tile. unwatch <name|number>: stop that (no name, inside a tile: all of its chats).\n" +
 		"calendar [connect|disconnect|status|task <name> <number> <what>]: where call tasks go. Replies never promise a call; only when a customer is still stuck after the guide (last option) cs books a 30-min \"Call <name>\" at your next free slot and tells the customer no time. connect = your Google Calendar (cs adds it there); always also a message to your own WhatsApp with an add-to-calendar link.\n" +
-		"campaign [on|off|now|preview [n]|import <file.csv> [project]|stop|resume <number>|list]: marketing follow-up that SENDS on its own once on (default off): people who sent the playbook's `enquiry:` text, plus imported numbers (CSV phone,name,status,note; status paid or skip: <why> = never message), get up to 4 messages days apart, 10:00-19:30 IST, 10 new people and 20 messages a day; stops when they reply (auto-reply takes over), say stop, or are imported as paid. preview writes the next messages without sending.\n" +
+		"campaign [on|signups|off|now|welcome <number> <name> [library]|preview [n]|import <file.csv> [project]|stop|resume <number>|list]: marketing follow-up that SENDS on its own once on (default off; signups = only new sign-ups get a personal welcome the moment the playbook `signup-alert:` alert arrives, then follow-ups): people who sent the playbook's `enquiry:` text, plus imported numbers (CSV phone,name,status,note; status paid or skip: <why> = never message), get up to 4 messages days apart, 10:00-19:30 IST, 10 new people and 20 messages a day; stops when they reply (auto-reply takes over), say stop, or are imported as paid. preview writes the next messages without sending.\n" +
 		"leads [on|off|now]: lead follow-up: a chat about a project that went quiet 3+ days gets a nudge as a draft (never sent on its own); now = look today instead of at the next hourly check. No argument: the switch and the last week's follow-ups.\n" +
 		"link <chat> <project> [auto|draft|off]: tie a chat to a project so cs answers it (auto = simple answers go out; draft = always ask); project \"-\" unlinks.\n" +
 		"live [-n 30]: the live feed of auto-reply: messages in, typing, Sonnet's decision, what was sent and by which session. Keep it open in a terminal tile.\n" +
@@ -598,13 +598,32 @@ func campaignCmd(args []string) error {
 		sub = args[0]
 	}
 	switch sub {
-	case "on", "off":
-		if err := whatsapp.SetCampaign(sub == "on"); err != nil {
+	case "on", "off", "signups":
+		if err := whatsapp.SetCampaignMode(sub); err != nil {
 			return err
 		}
+	case "welcome":
+		if len(args) < 3 {
+			return fmt.Errorf("cs whatsapp campaign welcome <number> <name> [what they signed up for…]  (a sign-up whose alert cs missed)")
+		}
+		project := ""
+		for _, p := range projects {
+			if len(whatsapp.PlaybookSignupAlert(p)) > 0 {
+				project = p
+			}
+		}
+		if project == "" {
+			return fmt.Errorf("no open project has a playbook `signup-alert:` line")
+		}
+		note := "just signed up: " + strings.Join(args[3:], " ") + ". The app already sent them its official welcome with the demo video; this is the developer's own personal welcome"
+		if err := whatsapp.EnrolSignup(project, args[1], args[2], note); err != nil {
+			return err
+		}
+		fmt.Printf("%s added as a new sign-up for %s: the runner welcomes them now (10:00-19:30 IST, mode signups or on)\n", args[2], filepath.Base(project))
+		return nil
 	case "now":
-		if !whatsapp.CampaignOn() {
-			return fmt.Errorf("the campaign is off: cs whatsapp campaign on")
+		if whatsapp.CampaignMode() == "off" {
+			return fmt.Errorf("the campaign is off: cs whatsapp campaign on (or signups)")
 		}
 		if err := whatsapp.RequestCampaign(); err != nil {
 			return err
@@ -688,7 +707,14 @@ func campaignCmd(args []string) error {
 		if l.Stopped != "" {
 			state = l.Stopped
 		}
-		fmt.Printf("  %s · %s · %s · sent %d/4 · %s\n", l.Name, l.Source, filepath.Base(l.Project), l.Step, state)
+		count := fmt.Sprintf("sent %d/4", l.Step)
+		if l.Talking {
+			count = fmt.Sprintf("talking · %d/4 follow-ups unanswered", l.Nudges)
+			if l.Stopped == "" {
+				state = "next follow-up if quiet: " + l.NextAt.Local().Format("02 Jan 15:04")
+			}
+		}
+		fmt.Printf("  %s · %s · %s · %s · %s\n", l.Name, l.Source, filepath.Base(l.Project), count, state)
 	}
 	return nil
 }
