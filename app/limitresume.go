@@ -139,7 +139,9 @@ func resumeWrapUp(e *session.ExternalSession, screen string, done map[string]boo
 	}
 	// Mid-turn: wait for it to stop. A background shell keeps a stopped tile
 	// "busy" (#2231), so that alone doesn't count as working.
-	if finished || (e.Status == "busy" && !strings.Contains(footerBelowBox(screen), " shell")) {
+	// Subagents still running (#3823: "Waiting for 2 background agents to
+	// finish") keep it busy the same way.
+	if finished || (e.Status == "busy" && !strings.Contains(footerBelowBox(screen), " shell") && !turnEnded(screen)) {
 		return true
 	}
 	// The footer limit is today's usual one, so it switches accounts too.
