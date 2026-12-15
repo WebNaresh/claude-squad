@@ -260,8 +260,9 @@ func sendProofAfterRC(sessions []*session.ExternalSession, done map[string]bool,
 			setRCProofTries(e.Live, -1, now)
 			if step == "proof" {
 				time.Sleep(400 * time.Millisecond)
-				_ = session.PressKeys(e.Live, "send proof")
-				logEvent("daemon: %s: Remote Control was already on (its menu opened), closed it and typed \"send proof\"", e.Name)
+				msg := proofMessage(screen)
+				_ = session.PressKeys(e.Live, msg)
+				logEvent("daemon: %s: Remote Control was already on (its menu opened), closed it and typed %q", e.Name, msg)
 			} else {
 				logEvent("daemon: %s: closed the Remote Control menu cs opened (no proof waiting)", e.Name)
 			}
@@ -272,6 +273,15 @@ func sendProofAfterRC(sessions []*session.ExternalSession, done map[string]bool,
 		}
 		step := rcProofStep(screen)
 		if step == "" {
+			// The same reply may ask, with no /rc step, to "say continue"
+			// once the usage resets: cs says it right away. A limit that is
+			// still on prints its notice, and limitresume.go continues the
+			// tile at the reset or on the next account.
+			if ask := continueAsk(screen); ask != "" && !done[e.Name+"|continue-ask|"+ask] && promptEmpty(e.Live) {
+				done[e.Name+"|continue-ask|"+ask] = true
+				_ = session.PressKeys(e.Live, "continue")
+				logEvent("daemon: %s: reply asks to say \"continue\" when the usage resets, typed continue", e.Name)
+			}
 			continue
 		}
 		// Typed into a half-written message it would join the user's text.
@@ -284,9 +294,10 @@ func sendProofAfterRC(sessions []*session.ExternalSession, done map[string]bool,
 		}
 		switch step {
 		case "proof":
-			_ = session.PressKeys(e.Live, "send proof")
+			msg := proofMessage(screen)
+			_ = session.PressKeys(e.Live, msg)
 			setRCProofTries(e.Live, -1, now)
-			logEvent("daemon: %s: Remote Control on, typed \"send proof\" for the reply's ask", e.Name)
+			logEvent("daemon: %s: Remote Control on, typed %q for the reply's ask", e.Name, msg)
 		case "rc", "wait":
 			if step == "wait" && at.IsZero() {
 				setRCProofTries(e.Live, n, now) // start the clock on a /remote-control cs didn't type
@@ -307,9 +318,80 @@ func sendProofAfterRC(sessions []*session.ExternalSession, done map[string]bool,
 	}
 }
 
+// proofMessage is "send proof", plus "then continue" when the same reply
+// also asks to say continue once the usage resets: "send proof" goes in
+// below that ask, so the continue rule never sees it again (#3823, whose
+// action list had both).
+func proofMessage(screen string) string {
+	if continueAsk(screen) != "" {
+		return "send proof, then continue"
+	}
+	return "send proof"
+}
+
+// continueAsk returns the latest reply's action step that asks the user to
+// say "continue" when the usage resets, or "": "2. When your usage resets,
+// say "continue". I'll fix the blank sections first" (#3823, 2026-12-15).
+// Only a step under "⚠ Your action:" with nothing sent after it but
+// commands (/remote-control), so a reply that explains the rule, or one
+// the user already answered, is left alone.
+func continueAsk(screen string) string {
+	lines := strings.Split(screen, "\n")
+	inputBox := -1
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.HasPrefix(strings.TrimSpace(lines[i]), "❯") {
+			inputBox = i
+			break
+		}
+	}
+	for i := inputBox - 1; i >= 0; i-- {
+		l := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(l, "❯") {
+			if strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(l, "❯")), "/") {
+				continue
+			}
+			return ""
+		}
+		if !numberedStep(strings.ToLower(l)) || !underActionHeading(lines, i) {
+			continue
+		}
+		text := l
+		for j := i + 1; j < len(lines) && j <= i+3; j++ {
+			t := strings.TrimSpace(lines[j])
+			if t == "" || numberedStep(strings.ToLower(t)) {
+				break
+			}
+			text += " " + t
+		}
+		low := strings.ToLower(text)
+		if continueSaid.MatchString(low) && strings.Contains(low, "reset") {
+			return text
+		}
+	}
+	return ""
+}
+
+var continueSaid = regexp.MustCompile(`(say|type|send)\s+[“"'\x60]?continue\b`)
+
+// underActionHeading: line i is a step in the list under "⚠ Your action:".
+func underActionHeading(lines []string, i int) bool {
+	for k := i - 1; k >= 0 && k >= i-30; k-- {
+		if strings.Contains(lines[k], "Your action:") {
+			return true
+		}
+		if t := strings.TrimSpace(lines[k]); strings.HasPrefix(t, "❯") || isStep(t) {
+			return false
+		}
+	}
+	return false
+}
+
 // turnDoneRe matches Claude's end-of-turn line: "✻ Crunched for 17m 51s ·
-// done 9:54 PM".
-var turnDoneRe = regexp.MustCompile(`\bdone \d{1,2}:\d{2}`)
+// done 9:54 PM", or the line a turn ends on while subagents it started
+// still run: "✻ Waiting for 2 background agents to finish" (#3823,
+// 2026-12-15 15:10: the tile sat on it, Claude said busy, and its "/rc …
+// send proof" ask was never answered).
+var turnDoneRe = regexp.MustCompile(`\bdone \d{1,2}:\d{2}|^✻ Waiting for \d+ background (agent|task|shell)s? to finish`)
 
 // turnEnded reports whether the tile's last turn is over even though Claude
 // says busy (a background shell still runs): the end-of-turn line sits just
