@@ -99,7 +99,8 @@ func TestCampGuardLinks(t *testing.T) {
 }
 
 // An enquiry chat is enrolled, linked in auto mode and messaged once; it is
-// not messaged again until its gap passed; a reply stops it for good.
+// not messaged again until its gap passed; a reply makes it a conversation
+// (follow-ups only after it goes quiet, TestTalkingFollowUps).
 func TestCampaignSendsOnceThenStopsOnReply(t *testing.T) {
 	project, sent, now := campSetup(t)
 	key := "919890002846@s.whatsapp.net"
@@ -134,13 +135,13 @@ func TestCampaignSendsOnceThenStopsOnReply(t *testing.T) {
 	}
 
 	storeMessages(key, Record{ID: "r1", At: now.Add(time.Minute), Text: "40 seats ahe sir"})
-	*now = now.Add(10 * 24 * time.Hour)
+	*now = now.Add(24 * time.Hour) // a reply turns it into a conversation: no follow-up while it is fresh
 	r.campaignTick(nil)
 	if len(*sent) != 1 {
-		t.Fatalf("messaged after they replied: %v", *sent)
+		t.Fatalf("messaged a day after they replied: %v", *sent)
 	}
 	l = readCamp().Leads[key]
-	if l.Stopped != "replied" || !l.Sent[0].Reply {
+	if l.Stopped != "" || !l.Talking || !l.Sent[0].Reply {
 		t.Errorf("reply not recorded: %+v", l)
 	}
 	if !strings.Contains(campExamples(readCamp(), project), "kiti seats") {
