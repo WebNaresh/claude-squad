@@ -50,6 +50,14 @@ func TestRCProofStep(t *testing.T) {
 		{"4-line step", "  ⚠ Your action:\n  1. To show the inline before/after\n     pictures here, type /rc in this\n     tile, then say\n     \"send proof\".\n" + rcInput, "rc"},
 		// "/rc" in the next step doesn't belong to this one.
 		{"/rc in next step", "  ⚠ Your action:\n  1. Say \"send proof\" later.\n  2. Type /rc somewhere.\n" + rcInput, ""},
+		// #3782 (2026-12-14 21:37), a 47-column tile: the ask unnumbered on
+		// the heading line itself.
+		{"inline on heading", "  I can't send them into the chat now, because\n  the file-sending tool isn't available in this\n  session.\n\n  ⚠ Your action: if you're reading this away\n  from the Mac, type /rc in this tile, then say\n  \"send proof\" again.\n\n✻ Cogitated for 6s · done 9:37 PM\n" + rcInput, "rc"},
+		{"/remote-control spelled out", "  ⚠ Your action:\n  1. Type /remote-control here, then say \"send proof\".\n" + rcInput, "rc"},
+		// A reply explaining this feature mentions the heading mid-sentence.
+		{"heading quoted in prose", "  **Why it missed:** cs only acts on a numbered step under `⚠ Your action:`, like `1. type /rc in this tile, then say \"send proof\"`.\n" + rcInput, ""},
+		{"bold heading", "  **⚠ Your action:** type /rc in this tile, then say \"send proof\".\n" + rcInput, "rc"},
+		{"inline none", "  ⚠ Your action: none, safe to close this session.\n" + rcInput, ""},
 	}
 	for _, c := range cases {
 		if got := rcProofStep(c.screen); got != c.want {
@@ -164,5 +172,25 @@ func TestRCProofIgnoresToolOutputPath(t *testing.T) {
 	screen := "❯ send proof\n\n⏺ Bash(ls shots)\n  ⎿  seatmap-after-highlighted.png\n     /Users/x/.claude/projects/p/tool-results/blob-1.jpg\n  ⎿  Shell cwd was reset\n\n⏺ Sent three images.\n" + rcInput
 	if got := rcProofStep(screen); got != "" {
 		t.Errorf("got %q, want \"\"", got)
+	}
+}
+
+// #3781 (2026-12-14 21:54): turn over, a background shell still running,
+// so Claude says busy.
+func TestTurnEnded(t *testing.T) {
+	shell := "  1. Type /rc, then say \"send proof\".\n\n✻ Crunched for 17m 51s · done 9:54 PM · 1 shell\n  still running\n\n────── 🟢 connector-token-expiry-system-#3781 ─\n❯ /stage\n───────────────\n  ⏵⏵ auto mode on · 1 shell · ↓ to manage\n"
+	cases := []struct {
+		name, screen string
+		want         bool
+	}{
+		{"done, shell running", shell, true},
+		{"mid-turn", "  1. Type /rc\n\n✻ Crunching… (12s · esc to interrupt)\n\n────\n❯ \n────\n", false},
+		{"old done line higher up", "✻ Crunched for 1s · done 9:00 PM\n\n⏺ Working on it\n  more text\n  more\n  more\n────\n❯ \n", false},
+		{"no input box", "✻ Crunched for 1s · done 9:00 PM\n", false},
+	}
+	for _, c := range cases {
+		if got := turnEnded(c.screen); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
 	}
 }
