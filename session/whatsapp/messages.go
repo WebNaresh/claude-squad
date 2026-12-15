@@ -106,6 +106,21 @@ func chatKey(cli *whatsmeow.Client, info types.MessageInfo) types.JID {
 	return c
 }
 
+// sentKey is the chat a message we sent is stored under: a private "lid"
+// chat by its phone number when WhatsApp knows it, the same key chatKey
+// gives their messages. Before, cs's replies to a lid chat were stored apart
+// from what the person wrote, so the repeat check and the campaign never saw
+// them and one line went out twice (Abhishek Jagtap, 15 Dec 2026).
+func sentKey(cli *whatsmeow.Client, jid types.JID) string {
+	c := jid.ToNonAD()
+	if c.Server == types.HiddenUserServer && cli != nil && cli.Store != nil && cli.Store.LIDs != nil {
+		if pn, err := cli.Store.LIDs.GetPNForLID(context.Background(), c); err == nil && !pn.IsEmpty() {
+			return pn.ToNonAD().String()
+		}
+	}
+	return c.String()
+}
+
 // recordMessage stores a live or history message: text as is, anything
 // else as a "[photo] caption" line; a recent voice note is transcribed.
 func (r *Runner) recordMessage(cli *whatsmeow.Client, evt *events.Message) (types.JID, bool) {
