@@ -1,0 +1,143 @@
+package whatsapp
+
+import (
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Mosam ji (2026-12-15 21:10) answered questions cc_abhyaiska_3 asked; the
+// tile was closed. The runner reopens that conversation and types the reply
+// note into the new tile instead of drafting it.
+func TestReplyReopensClosedTile(t *testing.T) {
+	t.Setenv("CLAUDE_SQUAD_HOME", t.TempDir())
+	_ = os.MkdirAll(Dir(), 0o700)
+	chat, dir := "919173276527@s.whatsapp.net", t.TempDir()
+	logSent(SentEntry{At: time.Now().Add(-27 * time.Hour), Chat: chat, Name: "Mosam", Kind: "message", Text: "Do cheez bata dijiye", Tile: "cc_abhyaiska_3", Session: "sess-1", Dir: dir})
+	updateWatches(func(m map[string]Watch) {
+		m[wkey(chat, "cc_abhyaiska_3")] = Watch{Chat: chat, Tile: "cc_abhyaiska_3", Dir: dir, Name: "Mosam", Sent: time.Now().Add(-2 * time.Hour)}
+	})
+	storeMessages(chat, Record{ID: "ABC123DEF", At: time.Now(), From: "Mosam", Text: "10 minute, alert bhi", For: "cc_abhyaiska_3"})
+	var typed []string
+	oldType, oldReopen, oldWait := typeInto, ReopenTile, waitReady
+	typeInto = func(tile, text string) error {
+		if tile == "cc_abhyaiska_3" {
+			return fmt.Errorf("no tile")
+		}
+		typed = append(typed, tile)
+		return nil
+	}
+	var gotID, gotDir string
+	ReopenTile = func(d, id, old string) (string, error) { gotDir, gotID = d, id; return "cc_abhyaiska_4", nil }
+	waitReady = func(string, time.Duration) {}
+	t.Cleanup(func() { typeInto, ReopenTile, waitReady = oldType, oldReopen, oldWait })
+	(&Runner{Log: func(string, ...any) {}}).deliverReplies(chat, "cc_abhyaiska_3")
+	if gotID != "sess-1" || gotDir != dir {
+		t.Errorf("reopened %q in %q", gotID, gotDir)
+	}
+	if len(typed) != 1 || typed[0] != "cc_abhyaiska_4" {
+		t.Errorf("typed into %v", typed)
+	}
+	if _, ok := getWatch(chat, "cc_abhyaiska_4"); !ok {
+		t.Error("watch not moved to the reopened tile")
+	}
+	for _, d := range ReadDrafts() {
+		if d.JID == chat {
+			t.Errorf("no draft expected, got %+v", d)
+		}
+	}
+}
+
+// A lead we were talking to signs up: the follow-up is due at once.
+func TestSignupOfTalkingLead(t *testing.T) {
+	project, _, now := campSetup(t)
+	key := "918262900150@s.whatsapp.net"
+	_ = changeCamp(func(s *campState) {
+		s.Leads[key] = &CampLead{Key: key, Project: project, Step: 1, Talking: true, Nudges: 2, NextAt: now.AddDate(0, 0, 3)}
+	})
+	if err := EnrolSignup(project, "918262900150", "Ayush", "RK Library"); err != nil {
+		t.Fatal(err)
+	}
+	l := readCamp().Leads[key]
+	if l.NextAt.After(*now) || l.Nudges != 0 || !strings.Contains(l.Note, "signed up") || l.Source == "signup" {
+		t.Errorf("lead %+v", l)
+	}
+}
+
+func TestNudgeDue(t *testing.T) {
+	now := time.Date(2026, 12, 15, 21, 50, 0, 0, ist)
+	chat := func(gapReply, sinceReply time.Duration, extra ...Record) []Record {
+		them := now.Add(-sinceReply - gapReply)
+		recs := []Record{{ID: "a", At: them, Text: "Approx 200"}, {ID: "b", At: them.Add(gapReply), FromMe: true, Text: "sir 200 seats tak ₹549 mahina"}}
+		return append(recs, extra...)
+	}
+	if !nudgeDue(chat(time.Minute, 8*time.Minute), now) {
+		t.Error("quiet 8 min after a live exchange: want ?")
+	}
+	if nudgeDue(chat(time.Minute, 3*time.Minute), now) {
+		t.Error("only 3 min: too early")
+	}
+	if nudgeDue(chat(time.Minute, 45*time.Minute), now) {
+		t.Error("45 min: campaign follow-up's job")
+	}
+	if nudgeDue(chat(time.Minute, 8*time.Minute, Record{ID: "c", At: now.Add(-7 * time.Minute), FromMe: true, Text: "?"}), now) {
+		t.Error("already nudged")
+	}
+	if nudgeDue(chat(2*time.Hour, 8*time.Minute), now) {
+		t.Error("they were not live (2 h before our reply)")
+	}
+}
+
+func TestReplyHours(t *testing.T) {
+	alwaysDay = false
+	defer func() { alwaysDay = true }()
+	for h, want := range map[int]bool{6: false, 7: true, 21: true, 22: false, 23: false, 2: false} {
+		if got := replyHours(time.Date(2026, 12, 15, h, 30, 0, 0, ist)); got != want {
+			t.Errorf("%d:30 = %v", h, got)
+		}
+	}
+}
+
+func TestMorningAnswers(t *testing.T) {
+	t.Setenv("CLAUDE_SQUAD_HOME", t.TempDir())
+	_ = os.MkdirAll(Dir(), 0o700)
+	now := time.Now()
+	addDraft(Draft{ID: "n1", Key: "91777@s.whatsapp.net", At: now.Add(-6 * time.Hour), State: "night"})
+	addDraft(Draft{ID: "n2", Key: "91777@s.whatsapp.net", At: now.Add(-5 * time.Hour), State: "night"})
+	var asked []string
+	old := answerAgainFn
+	answerAgainFn = func(_ *Runner, key string) { asked = append(asked, key) }
+	t.Cleanup(func() { answerAgainFn = old })
+	(&Runner{}).morningAnswers(now)
+	if len(asked) != 1 {
+		t.Errorf("asked %v, want the chat once", asked)
+	}
+	for _, d := range ReadDrafts() {
+		if d.State == "night" {
+			t.Errorf("%s still night", d.ID)
+		}
+	}
+}
+
+// "We will use ur software after one year, close this lead for now": the
+// reply's FOLLOWUP line sets the lead's next follow-up to that date.
+func TestScheduleLater(t *testing.T) {
+	project, _, now := campSetup(t)
+	key := "918237383964@s.whatsapp.net"
+	_ = changeCamp(func(s *campState) { s.Leads[key] = &CampLead{Key: key, Project: project, Step: 1, Talking: true, NextAt: now.AddDate(0, 0, 2)} })
+	p := parsePlan("ANSWER\nREPLY: theek hai sir, plan kab khatam hoga?\nFOLLOWUP: 2027-11-30")
+	if p.FollowUp.IsZero() {
+		t.Fatal("FOLLOWUP not parsed")
+	}
+	if got := scheduleLater(key, p.FollowUp, "after one year"); got != "30 Nov 2027" {
+		t.Errorf("saved %q", got)
+	}
+	if l := readCamp().Leads[key]; l.NextAt.Year() != 2027 || !strings.Contains(l.Note, "later:") {
+		t.Errorf("lead %+v", l)
+	}
+	if scheduleLater(key, now.AddDate(-1, 0, 0), "x") != "" {
+		t.Error("a past date must be ignored")
+	}
+}
