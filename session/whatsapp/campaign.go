@@ -472,8 +472,10 @@ var campaignWrite = func(claude, project string, l *CampLead, examples string) (
 		lang = "LANGUAGE (hard rule): they have never written to us, so write in simple Hinglish (Hindi in English letters). Not Marathi, not English, whatever the library name or the examples use.\n\n"
 	}
 	goals := []string{
-		"Message 1: a personal opener. Say in a few words how you know them (from 'how we know them'), then ask ONE easy question about their library " +
-			"(how many seats, or how they track fees and attendance today) so they reply. No link, no feature list.",
+		"Message 1: a personal opener that answers what they actually asked or did (from 'how we know them'). " +
+			"They wrote \"I want to know more\": tell them in ONE line what Abhyasika does for a study room owner (the playbook pitch, in plain words), " +
+			"then ask ONE question about how they run it today (register, Excel, another software?), because their answer decides what to show them. " +
+			"Never open with a generic question that ignores what they asked (\"kitni seats hain?\" to someone who asked to know more). No link.",
 		"Message 2: pick the ONE thing from the playbook that fits what they said (or the most useful one if they said nothing), say it in one line, " +
 			"mention one new feature from the playbook's news if it fits, and give the matching YouTube video from the playbook.",
 		"Message 3: the offer from the playbook's Campaign section (guide them to set it up step by step here on WhatsApp; never a call or a meeting), short, one question to say yes to.",
@@ -489,7 +491,7 @@ var campaignWrite = func(claude, project string, l *CampLead, examples string) (
 	step := min(l.Step, len(goals)-1)
 	if l.Talking {
 		goals = append(goals, "A follow-up in a conversation that went quiet (follow-up "+fmt.Sprint(l.Nudges+1)+" of "+fmt.Sprint(campMaxNudges)+"). "+
-			"Read the chat and pick up exactly where it left off. The goal, one step at a time: first get the library set up and in use "+
+			"Read the chat and pick up exactly where it left off. "+leadMeaning+"If how-we-know-them has \"right now in the app\", that is the truth about their set-up: never ask about a step it shows done (seats set up: ask about adding members; members added: fee reminders; all done: payment before the trial ends). "+"The goal, one step at a time: first get the library set up and in use "+
 			"(seat layout, then the first students added with their fees, then fee reminders on WhatsApp), then, once it is in use or the trial is ending, "+
 			"guide them to pay (only the way and prices the playbook gives). Ask whether the last step you suggested is done, or offer the next one; "+
 			"if they had a problem, ask if it is solved. 1-3 short lines, one question, end warm (they can message anytime). "+
@@ -551,7 +553,12 @@ func parseCamp(out string) (send bool, text, why string) {
 var campURLRe = regexp.MustCompile(`https?://[^\s<>"')]+`)
 
 // campGuard is Go's last word on a campaign text: "" when it may go.
-func campGuard(text, project string) string {
+func campGuard(text, project string, key ...string) string {
+	if len(key) > 0 {
+		if l := repeatedLine(key[0], text); l != "" {
+			return "repeats a line already sent in this chat: " + clip(l, 50)
+		}
+	}
 	switch {
 	case TooLong(text):
 		return "too long"
@@ -673,16 +680,14 @@ func (r *Runner) campaignTick(onWA onWhatsApp) {
 			return
 		}
 	}
-	if st, err := ownerStatus(l.Project, strings.TrimSuffix(l.Key, "@s.whatsapp.net")); err != nil {
-		r.Log("whatsapp: campaign: owner status: " + err.Error()) // write without it
-	} else if st.Found && st.Paid {
+	l, paid, serr := withOwnerStatus(l)
+	if serr != nil {
+		r.Log("whatsapp: campaign: owner status: " + serr.Error()) // write without it
+	}
+	if paid {
 		StopCampaign(l.Key, "paid")
 		feed("📣 campaign: %s has paid: follow-ups stop", l.Name)
 		return
-	} else if st.Found {
-		c := *l
-		c.Note = clip(l.Note+" | right now in the app: "+st.summary(), 600)
-		l = &c
 	}
 	draftMu.Lock() // one Claude at a time, shared with replies
 	out, err := campaignWrite(r.Claude, l.Project, l, campExamples(s, l.Project))
@@ -698,7 +703,7 @@ func (r *Runner) campaignTick(onWA onWhatsApp) {
 		feed("📣 campaign: %s skipped (%s)", l.Name, clip(skip, 60))
 		return
 	}
-	if g := campGuard(text, l.Project); g != "" {
+	if g := campGuard(text, l.Project, l.Key); g != "" {
 		feed("📣 campaign: %s message %d held (%s), tries again tomorrow", l.Name, l.Step+1, g)
 		_ = changeCamp(func(st *campState) {
 			if x := st.Leads[l.Key]; x != nil {
@@ -736,7 +741,7 @@ func pickCampLead(s campState, now time.Time) (*CampLead, string) {
 	}
 	var due []*CampLead
 	for _, l := range s.Leads {
-		if l.Stopped != "" || l.Sending || now.Before(l.NextAt) || busy[l.Key] || contactMode(l.Key) == "off" {
+		if l.Stopped != "" || l.Sending || now.Before(l.NextAt) || busy[l.Key] || chatHeld(l.Key) {
 			continue
 		}
 		if l.Step == 0 && (fresh >= campNewPerDay || (l.Source == "import" && freshDB >= campDBNewPerDay)) {
@@ -990,7 +995,11 @@ func CampaignSummary() string {
 			stopped++
 		}
 	}
-	out := fmt.Sprintf("%s · %d waiting for a first reply, %d in conversation, %d stopped", s.Mode, run, talking, stopped)
+	mode := s.Mode
+	if at := Paused(); !at.IsZero() {
+		mode = "paused since " + at.Local().Format("02 Jan 15:04") + " (cs whatsapp resume)"
+	}
+	out := fmt.Sprintf("%s · %d waiting for a first reply, %d in conversation, %d stopped", mode, run, talking, stopped)
 	if !s.Scan.IsZero() {
 		out += " · checked " + s.Scan.Local().Format("02 Jan 15:04")
 	}
@@ -999,13 +1008,16 @@ func CampaignSummary() string {
 
 // PreviewCampaign writes the next message for up to n leads without
 // sending or changing anything (what `on` would send).
-func PreviewCampaign(claude string, projects []string, n int) ([]string, error) {
+func PreviewCampaign(claude string, projects []string, n int, only ...string) ([]string, error) {
 	enrolEnquiries(projects)
 	dropTeammates(campTeam())
 	settleCampaign()
 	s := readCamp()
 	var due []*CampLead
 	for _, l := range s.Leads {
+		if len(only) > 0 && only[0] != "" && !strings.HasPrefix(l.Key, campPhone(only[0])+"@") {
+			continue
+		}
 		if l.Stopped == "" && !l.Sending {
 			if recs := ReadMessages(l.Key); l.Step == 0 && len(recs) > 0 && time.Since(recs[len(recs)-1].At) < campLiveChat {
 				continue
@@ -1018,6 +1030,11 @@ func PreviewCampaign(claude string, projects []string, n int) ([]string, error) 
 	for i, l := range due {
 		if i == n {
 			break
+		}
+		l, paid, _ := withOwnerStatus(l)
+		if paid {
+			out = append(out, l.Name+": has paid, no more follow-ups")
+			continue
 		}
 		res, err := campaignWrite(claude, l.Project, l, campExamples(s, l.Project))
 		if err != nil {
@@ -1048,7 +1065,7 @@ func PreviewCampaign(claude string, projects []string, n int) ([]string, error) 
 func pickSignup(s campState, now time.Time) (*CampLead, string) {
 	var due []*CampLead
 	for _, l := range s.Leads {
-		if l.Source != "signup" || l.Step != 0 || l.Stopped != "" || l.Sending || now.Before(l.NextAt) || contactMode(l.Key) == "off" {
+		if l.Source != "signup" || l.Step != 0 || l.Stopped != "" || l.Sending || now.Before(l.NextAt) || chatHeld(l.Key) {
 			continue
 		}
 		if recs := ReadMessages(l.Key); len(recs) > 0 {
@@ -1233,13 +1250,7 @@ func campaignReplyRule(key string) string {
 	if l == nil || l.Stopped != "" || len(l.Sent) == 0 || campNow().Sub(l.Sent[len(l.Sent)-1].At) > 14*24*time.Hour {
 		return "" // a lead that said stop, paid or went silent is not chatted up
 	}
-	return "This person is answering a message the developer sent them (" + clip(l.Note, 160) + "). " +
-		"Their answer, however short (a number, ok, a yes), is never REACT or NONE: it is ANSWER, a real conversation. " +
-		"Up to 4 short lines, one point per line, in their language: " +
-		"1) take their answer warmly in a few words (\"126 seats, badiya sir\"); " +
-		"2) one useful next step that fits it, from the playbook (e.g. for seats: set the seat layout first, Manage → seat layout); " +
-		"3) ask ONE question about how they find Abhyasika so far or whether anything is stuck; " +
-		"4) \"koi bhi sawal ho to kabhi bhi yahin message kar dijiye\" (in their language).\n"
+	return "This person is a sales lead answering the developer (" + clip(l.Note, 160) + "). " + leadMeaning
 }
 
 // ---- the owner's live status (user, 2026-12-15: "you also need the way to
@@ -1268,7 +1279,11 @@ func (o OwnerStatus) summary() string {
 	}
 	if o.TrialEnds != "" {
 		if t, err := time.Parse(time.RFC3339, o.TrialEnds); err == nil {
-			parts = append(parts, "not paid yet, trial ends "+t.In(ist).Format("2 Jan"))
+			if t.Before(campNow()) { // an ended trial is never "ends" (abhyaiska #1356: RK Library)
+				parts = append(parts, "not paid yet, trial ended "+t.In(ist).Format("2 Jan"))
+			} else {
+				parts = append(parts, "not paid yet, trial ends "+t.In(ist).Format("2 Jan"))
+			}
 		}
 	}
 	parts = append(parts, fmt.Sprintf("%d seats set up", o.Seats), fmt.Sprintf("%d members added", o.Members))
@@ -1324,10 +1339,213 @@ func ownerStatus(project, phone string) (OwnerStatus, error) {
 
 // playbookRaw: a `key: value` playbook line as written (URLs keep their case).
 func playbookRaw(project, key string) string {
-	for _, l := range strings.Split(playbookText(project), "\n") {
+	// the whole file: playbookText is clipped for the prompt, and a key line
+	// past the clip was silently "" (abhyaiska #1356, 2026-12-15)
+	b, err := os.ReadFile(filepath.Join(project, SupportDoc))
+	if err != nil {
+		return ""
+	}
+	for _, l := range strings.Split(string(b), "\n") {
 		if t := strings.TrimSpace(l); strings.HasPrefix(strings.ToLower(t), key+":") {
 			return strings.TrimSpace(t[len(key)+1:])
 		}
 	}
 	return ""
+}
+
+// lastOursAsked: the last message we sent in the chat asked them something
+// (a 👍 is no answer to a question; it is fine after "ok").
+func lastOursAsked(key string) bool {
+	recs := ReadMessages(key)
+	for i := len(recs) - 1; i >= 0; i-- {
+		if recs[i].FromMe {
+			return strings.Contains(recs[i].Text, "?")
+		}
+	}
+	return false
+}
+
+// repeatedLine: a line of text (6+ words, any case/punctuation) that we
+// already sent in this chat. A person never sends the same sentence twice
+// (user, 2026-12-15: "it just sends one message again and again").
+func repeatedLine(key, text string) string {
+	norm := func(x string) string {
+		return strings.Join(strings.Fields(strings.ToLower(strings.Map(func(r rune) rune {
+			if r == ',' || r == '.' || r == '!' || r == '?' || r == '🙏' {
+				return -1
+			}
+			return r
+		}, x))), " ")
+	}
+	sent := map[string]bool{}
+	for _, r := range ReadMessages(key) {
+		if r.FromMe {
+			for _, l := range strings.Split(r.Text, "\n") {
+				if n := norm(l); len(strings.Fields(n)) >= 6 {
+					sent[n] = true
+				}
+			}
+		}
+	}
+	for _, l := range strings.Split(text, "\n") {
+		if sent[norm(l)] {
+			return l
+		}
+	}
+	return ""
+}
+
+// ---- one switch to stop everything automatic (user, 2026-12-15: "give an
+// option to stop the automated messages at some time, it is not replying
+// properly") ----
+
+type pauseState struct {
+	Auto     string    `json:"auto"`     // auto-reply mode before the pause
+	Campaign string    `json:"campaign"` // campaign mode before the pause
+	At       time.Time `json:"at"`
+}
+
+func pausePath() string { return filepath.Join(Dir(), "paused.json") }
+
+// Paused: when everything automatic was paused (zero if not).
+func Paused() time.Time {
+	var p pauseState
+	_ = readJSON(pausePath(), &p)
+	if !p.At.IsZero() && time.Since(p.At) > 5*time.Second && (readAuto().Mode != "off" || CampaignMode() != "off") {
+		// switched back on another way (cs whatsapp autoreply on, campaign
+		// on): the pause is over; a stale "resume" would put back old modes
+		_ = os.Remove(pausePath())
+		return time.Time{}
+	}
+	return p.At
+}
+
+// PauseAll switches auto-replies and the campaign off, remembering both.
+func PauseAll() error {
+	if !Paused().IsZero() {
+		return nil
+	}
+	p := pauseState{Auto: readAuto().Mode, Campaign: CampaignMode(), At: time.Now()}
+	if err := writeJSON(pausePath(), p); err != nil {
+		return err
+	}
+	if err := SetAutoMode("off"); err != nil {
+		return err
+	}
+	feed("⏸ everything automatic paused: no auto-replies, no campaign messages (cs whatsapp resume)")
+	return SetCampaignMode("off")
+}
+
+// ResumeAll puts back what PauseAll switched off.
+func ResumeAll() error {
+	var p pauseState
+	if err := readJSON(pausePath(), &p); err != nil || p.At.IsZero() {
+		return fmt.Errorf("nothing is paused")
+	}
+	if p.Auto != "" {
+		if err := SetAutoMode(p.Auto); err != nil {
+			return err
+		}
+	}
+	if p.Campaign != "" {
+		if err := SetCampaignMode(p.Campaign); err != nil {
+			return err
+		}
+	}
+	feed("▶ automatic messages back on (auto-reply %s, campaign %s)", p.Auto, p.Campaign)
+	return os.Remove(pausePath())
+}
+
+// chatHeld: the user set this chat to drafts or off (its notes, or its
+// link): nothing automatic goes there, campaign included.
+func chatHeld(key string) bool {
+	if m := contactMode(key); m == "draft" || m == "off" {
+		return true
+	}
+	for _, l := range ReadLinks() {
+		if l.JID == key && (l.Mode == "draft" || l.Mode == "off") {
+			return true
+		}
+	}
+	return false
+}
+
+// PauseChat: one chat gets drafts only from now on (its notes say Mode:
+// draft) and leaves the campaign. q is a name or number.
+func PauseChat(q string) (string, error) { return setChatMode(q, "draft") }
+
+// ResumeChat undoes PauseChat: replies go out again and, if it was paused
+// out of the campaign, its follow-ups continue.
+func ResumeChat(q string) (string, error) { return setChatMode(q, "auto") }
+
+func setChatMode(q, mode string) (string, error) {
+	found := FindChats(ReadChats(), q)
+	if p := campPhone(q); len(found) == 0 && p != "" {
+		found = []Chat{{JID: p + "@s.whatsapp.net", Name: "+" + p}}
+	}
+	if len(found) != 1 {
+		return "", fmt.Errorf("%d chats match %q: give the full name or the number", len(found), q)
+	}
+	c := found[0]
+	path := ContactNotesPath(c.JID)
+	ensureContactNotes(c.JID, c.Name, "")
+	b, _ := os.ReadFile(path)
+	re := regexp.MustCompile(`(?mi)^mode:.*$`)
+	body := string(b)
+	if re.MatchString(body) {
+		body = re.ReplaceAllString(body, "Mode: "+mode)
+	} else {
+		body = strings.Replace(body, "\n\n", "\n\nMode: "+mode+"\n", 1)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		return "", err
+	}
+	if mode == "draft" {
+		StopCampaign(c.JID, "paused by you")
+		appendContactLog(c.JID, "paused by you: drafts only, campaign stopped")
+		return c.Name, nil
+	}
+	_ = changeCamp(func(s *campState) {
+		if l := s.Leads[c.JID]; l != nil && l.Stopped == "paused by you" {
+			l.Stopped = ""
+		}
+	})
+	for _, l := range ReadLinks() { // a link set to drafts would still hold it
+		if l.JID == c.JID && l.Mode == "draft" {
+			l.Mode = "auto"
+			_ = SetLink(l)
+		}
+	}
+	appendContactLog(c.JID, "resumed by you: replies and follow-ups go out again")
+	return c.Name, nil
+}
+
+// leadMeaning: how to read a lead's words, for replies and follow-ups alike
+// (user, 2026-12-15: "it just does campaign, it is not understanding what
+// the user is saying"; "Hmne customize bana liya" = they built their own
+// software, not set-up progress in Abhyasika).
+const leadMeaning = "First work out what they MEAN, then answer that, like a sharp salesperson who listens. " +
+	"Never assume they use Abhyasika: only the chat (or 'right now in the app') can say so. What their message usually means:\n" +
+	"- They already have their own / custom / other software, an app, Excel or a register (\"humne customize bana liya\", \"hamara software hai\", \"excel me karte\"): an objection, not set-up progress. " +
+	"Do not argue or run their tool down. Acknowledge it, then ask ONE question about ONE feature from the playbook's compare list (\"usme fee reminder students ko WhatsApp pe apne aap jaata hai?\"). " +
+	"If they say theirs lacks it: one line on how Abhyasika does it + the free trial. Each later message asks about a different feature, never the same one twice.\n" +
+	"- An answer to our question (\"126\"): take it in a few words and give one next step that fits.\n" +
+	"- A question: answer it from the playbook.\n" +
+	"- No / not interested: thank them in one line, nothing more.\n" +
+	"- Only ok / thanks / 👍 and the developer's last message asked nothing: REACT (a follow-up comes later by itself). If our last message asked something, a short reply.\n" +
+	"Never send the same closing line (\"koi bhi sawal ho...\") twice in one chat. 1-3 short lines.\n"
+
+// withOwnerStatus: a copy of l whose note carries the owner's live status
+// (never saved), and whether they have paid.
+func withOwnerStatus(l *CampLead) (*CampLead, bool, error) {
+	st, err := ownerStatus(l.Project, strings.TrimSuffix(l.Key, "@s.whatsapp.net"))
+	if err != nil || !st.Found {
+		return l, false, err
+	}
+	if st.Paid {
+		return l, true, nil
+	}
+	c := *l
+	c.Note = clip(l.Note+" | right now in the app: "+st.summary(), 600)
+	return &c, false, nil
 }
