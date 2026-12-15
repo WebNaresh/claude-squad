@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -228,7 +229,7 @@ func (r *Runner) scanLeads() {
 		if ran >= leadChecksRun || used+ran >= leadChecksDay {
 			return
 		}
-		if key == me || busy[key] || never[key] || contactMode(key) == "off" {
+		if key == me || busy[key] || never[key] || contactMode(key) == "off" || inCampaign(key) || teamUsers(nil)[strings.Split(key, "@")[0]] {
 			continue
 		}
 		recs := ReadMessages(key)
@@ -410,10 +411,12 @@ func (r *Runner) answerWaiting() {
 // resumeWaiting, after cs (re)connects, answers linked chats whose last
 // messages (under 10 min old) were waiting when the runner stopped: a
 // rebuild restarts it, and the quiet-wait lived only in memory (Pradip,
-// 2026-12-14 13:49).
+// 2026-12-14 13:49). Groups too: answerChat keeps only what tags you or,
+// in a client group, the clients' own messages (Olivia, 2026-12-15 11:10:
+// the rebuild came inside the teammates' grace and her message was lost).
 func (r *Runner) resumeWaiting() {
 	for _, l := range ReadLinks() {
-		if !l.Group && l.Mode != "off" {
+		if l.Mode != "off" {
 			r.answerChat(l.JID, 10*time.Minute, false)
 		}
 	}
@@ -444,13 +447,20 @@ func (r *Runner) taggedMe(msgs []Record) []Record {
 	return nil
 }
 
-// clientAsks keeps the messages from people outside the team (team.go).
+// othersTagRe: a stored message that tags someone (@<number or LID>).
+var othersTagRe = regexp.MustCompile(`@\d{6,}`)
+
+// clientAsks keeps the messages from people outside the team (team.go)
+// that tag nobody.
 func (r *Runner) clientAsks(msgs []Record) []Record {
 	r.mu.Lock()
 	cli := r.client
 	r.mu.Unlock()
 	var out []Record
 	for _, m := range msgs {
+		if othersTagRe.MatchString(m.Text) {
+			continue // tags someone else (taggedMe already took yours): theirs to answer
+		}
 		if j, err := types.ParseJID(m.Sender); err == nil && m.Sender != "" && !isTeammate(cli, j) {
 			out = append(out, m)
 		}
@@ -504,7 +514,11 @@ func (r *Runner) answerChat(key string, maxAge time.Duration, replace bool) {
 		ids = append(ids, m.ID)
 	}
 	last := msgs[len(msgs)-1]
+	var wait time.Duration
+	if link.Group && len(r.taggedMe(msgs)) == 0 {
+		wait = groupGrace - time.Since(last.At) // what is left of the teammates' grace
+	}
 	noteSeen(key, key, key, ids...)
 	r.collect(Draft{ID: fmt.Sprintf("%s-again-%d", last.ID, time.Now().Unix()), JID: key, Key: key, Chat: link.Name, From: last.From,
-		Message: strings.Join(texts, "\n"), Project: link.Project, At: time.Now(), State: "writing"})
+		Message: strings.Join(texts, "\n"), Project: link.Project, At: time.Now(), State: "writing", wait: wait})
 }
