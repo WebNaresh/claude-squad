@@ -30,6 +30,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -420,6 +421,9 @@ type replyPlan struct {
 	Summary string
 	Tell    string
 	Issue   int // an open issue that already covers this work ask
+	// FollowUp: a sales lead said "later" (after a year, next month): when
+	// to message them again (scheduleLater, campaign.go).
+	FollowUp time.Time
 }
 
 // labelRe: the label alone on its line, upper case ("Answer is in the
@@ -464,6 +468,11 @@ func parsePlan(out string) replyPlan {
 			field, p.Summary = &p.Summary, strings.TrimSpace(strings.TrimPrefix(t, "SUMMARY:"))
 		case strings.HasPrefix(t, "TELL:"):
 			field, p.Tell = nil, strings.TrimSpace(strings.TrimPrefix(t, "TELL:"))
+		case strings.HasPrefix(t, "FOLLOWUP:"):
+			field = nil
+			if at, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(strings.TrimPrefix(t, "FOLLOWUP:")), ist); err == nil {
+				p.FollowUp = at.Add(11 * time.Hour) // 11:00 that day
+			}
 		case strings.HasPrefix(t, "ISSUE:"):
 			field = nil
 			p.Issue, _ = strconv.Atoi(strings.TrimPrefix(strings.TrimSpace(strings.TrimPrefix(t, "ISSUE:")), "#"))
@@ -720,6 +729,13 @@ func (r *Runner) decide(d Draft, p replyPlan) {
 		feed("   %s → no reply: you answered yourself", d.Chat)
 		return
 	}
+	if !replyHours(time.Now()) {
+		// nothing goes out on its own at night (user, 2026-12-15 22:39:
+		// "message from morning 7 to night 10 only"): it is answered at 7
+		set(func(x *Draft) { x.State, x.Note = "night", "came after 22:00: answered at 7:00" })
+		feed("   %s → night (22:00-7:00): answers at 7:00", d.Chat)
+		return
+	}
 	comment := 0 // an open issue that already covers this work ask
 	if p.Kind == "WORK" && p.Issue > 0 {
 		if _, open := openIssues(d.Project)[p.Issue]; open {
@@ -777,6 +793,12 @@ func (r *Runner) decide(d Draft, p replyPlan) {
 	}
 	if p.Kind != "DRAFT" && mode == "auto" && st.Mode != "off" {
 		waitWhileTyping(key, d.At) // they are still writing: answer the whole thing
+		humanPause(d, p.Text)
+		if userRepliedSince(key, d.At) {
+			set(func(x *Draft) { x.State, x.Note = "dropped", "you replied yourself" })
+			feed("   %s → no reply: you answered yourself", d.Chat)
+			return
+		}
 	}
 	switch {
 	case p.Kind == "DRAFT" && mode != "auto":
@@ -950,6 +972,11 @@ func (r *Runner) decide(d Draft, p replyPlan) {
 		return
 	}
 	_ = changeAuto(func(s *autoState) { s.Sent = append(s.Sent, stamp{Chat: key, At: time.Now()}) })
+	if !p.FollowUp.IsZero() {
+		if when := scheduleLater(key, p.FollowUp, d.Message); when != "" {
+			log("follow-up saved for " + when)
+		}
+	}
 	set(func(x *Draft) {
 		note := "sent on its own" + callNote
 		if p.Kind == "DRAFT" {
@@ -959,6 +986,12 @@ func (r *Runner) decide(d Draft, p replyPlan) {
 	})
 	log("auto-replied: " + p.Text)
 	r.Log("whatsapp: auto-replied (%d chars)", len([]rune(p.Text)))
+	// "check karke batata hun" went out: check the code and follow up
+	// (codecheck.go). Not for work asks (an issue and a session take them)
+	// nor a reply that is itself a code check's answer.
+	if p.Kind != "WORK" && comment == 0 && !strings.HasSuffix(d.ID, "-check") && holdingReply(p.Text) {
+		go r.codeCheck(d, key, time.Now())
+	}
 }
 
 // UndoAuto deletes an auto-sent reply for everyone.
@@ -1022,4 +1055,89 @@ var reactTo = func(d Draft, key string) error {
 		return fmt.Errorf("%s", res.Error)
 	}
 	return nil
+}
+
+// humanPause: a person reads the message, then types. An answer 6 s after
+// every message read as a bot (user, 2026-12-15 21:32: "add a little bit
+// delay"), so the reply waits a reading pause plus typing time for its
+// length; "typing…" shows meanwhile (writeDraft's presence). 25-90 s
+// ("add more delay", 21:33).
+func humanPause(d Draft, reply string) {
+	if humanPauseOff {
+		return
+	}
+	var wait time.Duration
+	if hotTurn(d) {
+		// a buying question or a live back-and-forth: a person answers it
+		// at once (user, 21:42: "pricing ka bol rahe hain to reply faster")
+		wait = 3*time.Second + time.Duration(rand.Intn(5))*time.Second
+	} else {
+		wait = 20*time.Second + time.Duration(rand.Intn(40))*time.Second + time.Duration(len([]rune(reply)))*200*time.Millisecond
+		wait = min(max(wait, 25*time.Second), 90*time.Second)
+	}
+	if spent := time.Since(d.At); spent < wait {
+		feed("   %s → replying in %s (human pace)", d.Chat, (wait - spent).Round(time.Second))
+		time.Sleep(wait - spent)
+	}
+}
+
+// buyingRe: price, plan or sign-up words in Hindi, Marathi or English.
+var buyingRe = regexp.MustCompile(`(?i)\b(price|pricing|cost|plan|charges?|fees? kitni|kitna|kitne|kiti|kay rate|rate|₹|rs\.?|rupees?|per month|monthly|yearly|annual|1 years?|saal|varsh|mahina|subscription|sign ?up|register|demo|trial|buy|kharid|payment|pay)\b`)
+
+// hotTurn: answer fast when they ask about buying, or the chat is live
+// (we wrote there in the last 5 minutes and they answered).
+func hotTurn(d Draft) bool {
+	if buyingRe.MatchString(d.Message) {
+		return true
+	}
+	key := d.Key
+	if key == "" {
+		key = d.JID
+	}
+	for _, m := range ReadMessages(key) {
+		if m.FromMe && d.At.Sub(m.At) < 5*time.Minute && d.At.After(m.At) {
+			return true
+		}
+	}
+	return false
+}
+
+// humanPauseOff: tests answer at once.
+var humanPauseOff = false
+
+// replyHours: automatic WhatsApp messages go out 7:00-22:00 IST only.
+func replyHours(t time.Time) bool {
+	if alwaysDay {
+		return true
+	}
+	h := t.In(ist).Hour()
+	return h >= 7 && h < 22
+}
+
+// alwaysDay: tests run at any hour.
+var alwaysDay = false
+
+// morningAnswers, from 7:00: chats whose messages came at night are answered
+// through the normal path, once each.
+func (r *Runner) morningAnswers(now time.Time) {
+	if !replyHours(now) {
+		return
+	}
+	done := map[string]bool{}
+	for _, d := range ReadDrafts() {
+		if d.State != "night" || now.Sub(d.At) > 14*time.Hour {
+			continue
+		}
+		key := d.Key
+		if key == "" {
+			key = d.JID
+		}
+		_ = UpdateDraft(d.ID, func(x *Draft) { x.State, x.Note = "dropped", "night message: answered at 7:00" })
+		if done[key] || userRepliedSince(key, d.At) {
+			continue
+		}
+		done[key] = true
+		feed("   %s → morning: answering the night's message", d.Chat)
+		answerAgainFn(r, key)
+	}
 }
