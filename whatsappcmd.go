@@ -1,6 +1,7 @@
 package main
 
 import (
+	"claude-squad/config"
 	"claude-squad/session"
 	"claude-squad/session/whatsapp"
 	"context"
@@ -36,6 +37,8 @@ var whatsappCmd = &cobra.Command{
 		"allow --to <chat> [--hours 12] [--issue <follow-up#>] / allow --off: this tile may message that chat without asking each time (only when the user asked for it in this tile; max 12 h; delete still asks). allowed: list.\n" +
 		"history [name|number] [-n 20]: what cs sent there, and from which Claude session (tile, session id, project).\n" +
 		"watching: chats whose replies go to a Claude tile. unwatch <name|number>: stop that (no name, inside a tile: all of its chats).\n" +
+		"calendar [connect|disconnect|status|task <name> <number> <what>]: where call tasks go. Replies never promise a call; only when a customer is still stuck after the guide (last option) cs books a 30-min \"Call <name>\" at your next free slot and tells the customer no time. connect = your Google Calendar (cs adds it there); always also a message to your own WhatsApp with an add-to-calendar link.\n" +
+		"campaign [on|off|now|preview [n]|import <file.csv> [project]|stop|resume <number>|list]: marketing follow-up that SENDS on its own once on (default off): people who sent the playbook's `enquiry:` text, plus imported numbers (CSV phone,name,status,note; status paid or skip: <why> = never message), get up to 4 messages days apart, 10:00-19:30 IST, 10 new people and 20 messages a day; stops when they reply (auto-reply takes over), say stop, or are imported as paid. preview writes the next messages without sending.\n" +
 		"leads [on|off|now]: lead follow-up: a chat about a project that went quiet 3+ days gets a nudge as a draft (never sent on its own); now = look today instead of at the next hourly check. No argument: the switch and the last week's follow-ups.\n" +
 		"link <chat> <project> [auto|draft|off]: tie a chat to a project so cs answers it (auto = simple answers go out; draft = always ask); project \"-\" unlinks.\n" +
 		"live [-n 30]: the live feed of auto-reply: messages in, typing, Sonnet's decision, what was sent and by which session. Keep it open in a terminal tile.\n" +
@@ -55,6 +58,8 @@ var whatsappCmd = &cobra.Command{
 			}
 			fmt.Println(line)
 			fmt.Println(whatsapp.VoiceSetup())
+			fmt.Println("campaign: " + whatsapp.CampaignSummary() + "  (cs whatsapp campaign)")
+			fmt.Println("calendar: " + calendarSummary() + "  (cs whatsapp calendar)")
 			if st.State != "linked" {
 				fmt.Println("link it: press Ctrl+Space then B in cs and scan the QR with WhatsApp → Linked devices")
 			}
@@ -349,6 +354,10 @@ var whatsappCmd = &cobra.Command{
 					fmt.Printf("  %s %s · %s: %s (%s)\n", d.At.Local().Format("02 Jan 15:04"), d.Chat, d.State, strings.ReplaceAll(d.Reply, "\n", " / "), d.Note)
 				}
 			}
+		case "campaign":
+			return campaignCmd(args[1:])
+		case "calendar":
+			return calendarCmd(args[1:])
 		case "autoreply":
 			if len(args) > 1 {
 				if err := whatsapp.SetAutoMode(args[1]); err != nil {
@@ -579,4 +588,157 @@ func followUpTile(tile string, issue int) string {
 		return ""
 	}
 	return session.IssueSessionName(filepath.Dir(strings.TrimSpace(string(out))), issue)
+}
+
+// campaignCmd is `cs whatsapp campaign …` (session/whatsapp/campaign.go).
+func campaignCmd(args []string) error {
+	projects := config.LoadConfig().OpenProjects
+	sub := ""
+	if len(args) > 0 {
+		sub = args[0]
+	}
+	switch sub {
+	case "on", "off":
+		if err := whatsapp.SetCampaign(sub == "on"); err != nil {
+			return err
+		}
+	case "now":
+		if !whatsapp.CampaignOn() {
+			return fmt.Errorf("the campaign is off: cs whatsapp campaign on")
+		}
+		if err := whatsapp.RequestCampaign(); err != nil {
+			return err
+		}
+		fmt.Println("asked the runner to look now (it still sends only 10:00-19:30 IST, 5-20 min apart, within the daily caps)")
+	case "preview":
+		n := 4
+		if len(args) > 1 {
+			if v, err := strconv.Atoi(args[1]); err == nil && v > 0 {
+				n = v
+			}
+		}
+		fmt.Printf("writing the next message for up to %d leads (nothing is sent)…\n\n", n)
+		lines, err := whatsapp.PreviewCampaign("", projects, n)
+		for _, l := range lines {
+			fmt.Println(l + "\n")
+		}
+		if err != nil {
+			return err
+		}
+		if len(lines) == 0 {
+			fmt.Println("no running leads: add the playbook's `enquiry:` line, or import a CSV")
+		}
+		return nil
+	case "import":
+		if len(args) < 2 {
+			return fmt.Errorf("cs whatsapp campaign import <file.csv> [project folder]  (columns: phone,name,status,note; Abhyasika owners: python3 -I ~/.claude-squad/whatsapp/abhyasika-owners.py writes one)")
+		}
+		project, _ := os.Getwd()
+		if len(args) > 2 {
+			project = args[2]
+		}
+		project, _ = filepath.Abs(project)
+		f, err := os.Open(args[1])
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		res, err := whatsapp.ImportCampaign(f, project)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("imported for %s: %d added, %d updated, %d paid and %d skipped (never messaged), %d bad rows\n", filepath.Base(project), res.Added, res.Updated, res.Paid, res.Skipped, res.Bad)
+	case "stop", "resume":
+		if len(args) < 2 {
+			return fmt.Errorf("cs whatsapp campaign %s <number>", sub)
+		}
+		key := args[1]
+		if !strings.Contains(key, "@") {
+			d := strings.Map(func(r rune) rune {
+				if r >= '0' && r <= '9' {
+					return r
+				}
+				return -1
+			}, key)
+			if len(d) == 10 {
+				d = "91" + d
+			}
+			key = d + "@s.whatsapp.net"
+		}
+		if sub == "resume" {
+			if !whatsapp.ResumeCampaign(key) {
+				return fmt.Errorf("%s is not in the campaign, or already got all 4 messages", key)
+			}
+			fmt.Println("resumed: " + key)
+			break
+		}
+		whatsapp.StopCampaign(key, "stopped by you")
+		fmt.Println("stopped: " + key + " (cs whatsapp campaign resume " + strings.TrimSuffix(key, "@s.whatsapp.net") + " brings it back)")
+	case "", "list":
+	default:
+		return fmt.Errorf("cs whatsapp campaign [on|off|now|preview [n]|import <file.csv> [project]|stop|resume <number>|list]")
+	}
+	fmt.Println("campaign: " + whatsapp.CampaignSummary())
+	for i, l := range whatsapp.CampaignLeads() {
+		if i == 40 && sub != "list" {
+			fmt.Println("  … cs whatsapp campaign list for all")
+			break
+		}
+		state := "next " + l.NextAt.Local().Format("02 Jan 15:04")
+		if l.Stopped != "" {
+			state = l.Stopped
+		}
+		fmt.Printf("  %s · %s · %s · sent %d/4 · %s\n", l.Name, l.Source, filepath.Base(l.Project), l.Step, state)
+	}
+	return nil
+}
+
+func calendarSummary() string {
+	if ok, cal := whatsapp.CalendarConnected(); ok {
+		return "connected (" + cal + "): call tasks go in your Google Calendar and to your WhatsApp"
+	}
+	return "not connected: call tasks come to your own WhatsApp as an add-to-calendar link"
+}
+
+func calendarCmd(args []string) error {
+	sub := ""
+	if len(args) > 0 {
+		sub = args[0]
+	}
+	switch sub {
+	case "", "status":
+		fmt.Println("calendar: " + calendarSummary())
+		if ok, _ := whatsapp.CalendarConnected(); !ok {
+			fmt.Println("connect: cs whatsapp calendar connect")
+		}
+		return nil
+	case "connect":
+		if _, err := os.Stat(whatsapp.CalClientPath()); err != nil {
+			return fmt.Errorf("first save your Google OAuth client (Google Cloud → APIs & Services → Credentials → Create OAuth client ID → Desktop app → Download JSON, with the Google Calendar API enabled) as %s, then run this again", whatsapp.CalClientPath())
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
+		if err := whatsapp.ConnectCalendar(ctx, func(s string) { fmt.Println(s) }); err != nil {
+			return err
+		}
+		fmt.Println("calendar: " + calendarSummary())
+		return nil
+	case "disconnect":
+		if err := whatsapp.DisconnectCalendar(); err != nil {
+			return err
+		}
+		fmt.Println("calendar: " + calendarSummary())
+		return nil
+	case "task":
+		if len(args) < 4 {
+			return fmt.Errorf("cs whatsapp calendar task <name> <number> <what the call is about>")
+		}
+		done, err := whatsapp.CallTask(args[1], args[2], strings.Join(args[3:], " "))
+		if err != nil {
+			return err
+		}
+		fmt.Println(done)
+		return nil
+	}
+	return fmt.Errorf("cs whatsapp calendar [connect|disconnect|status|task <name> <number> <what>]")
 }
