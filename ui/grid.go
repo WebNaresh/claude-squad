@@ -44,6 +44,20 @@ type GridTile struct {
 	Age string
 	// X is the screen column of the tile's left edge (RenderGrid sets it).
 	X int
+	// Button: a clickable tag drawn first on the right of the title (the
+	// WhatsApp live tile's "■ stop auto" / "▶ resume auto"); ButtonGo paints
+	// it green (start) instead of red (stop). The app finds it by its text.
+	Button   string
+	ButtonGo bool
+}
+
+// TileButton draws a tile's clickable tag (see GridTile.Button).
+func TileButton(text string, goColor bool) string {
+	bg := lipgloss.Color("#d1242f")
+	if goColor {
+		bg = lipgloss.Color("#2ea043")
+	}
+	return lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#ffffff")).Background(bg).Padding(0, 1).Render(text)
 }
 
 // Smallest useful tile (columns × rows, border included); the grid fits as
@@ -190,6 +204,12 @@ func RenderTile(t GridTile, focused bool, w, h int) string {
 		model, modelShort = modelTag(t.Model), modelTag(strings.TrimSuffix(t.Model, "[1m]"))
 	}
 	status := model + state
+	if t.Button != "" && !t.Ghost {
+		// The button stays whole: the state gives way first.
+		btn := TileButton(t.Button, t.ButtonGo) + " "
+		state, short = btn+state, btn
+		status = model + state
+	}
 	if t.Age != "" && !t.Ghost {
 		// The run time and the model both stay: the state shortens first, then
 		// the model loses its [1m]. Only when even that leaves no room for the
