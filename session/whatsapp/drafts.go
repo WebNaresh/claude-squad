@@ -223,6 +223,19 @@ func SendDraft(id, text string) error {
 	if d.Kind == "LEAD" {
 		appendContactLog(d.Key, "you sent the follow-up: "+text)
 	}
+	if d.Kind == "CALL" { // you sent the "I'll call" reply: the call goes on your calendar
+		key := d.Key
+		if key == "" {
+			key = d.JID
+		}
+		what := d.Summary
+		if what == "" {
+			what = clip(oneLine(d.Message), 300)
+		}
+		if done, err := callTask(d.Chat, key, what); err == nil {
+			appendContactLog(key, "you sent the call reply; "+done)
+		}
+	}
 	return UpdateDraft(id, func(x *Draft) { x.State, x.Reply = "sent", text })
 }
 
@@ -373,6 +386,9 @@ func (r *Runner) handleIncoming(cli *whatsmeow.Client, evt *events.Message, text
 			// teammate had groupGrace to answer it (team.go)
 			if _, ok := clientGroup(key); !ok || isTeammate(cli, info.Sender, info.SenderAlt) {
 				return // other groups: only what tags you or replies to you
+			}
+			if len(gci.GetMentionedJID()) > 0 || gci.GetParticipant() != "" {
+				return // tags or replies to someone else (a teammate): theirs to answer (Kolte → Prajakta, 2026-12-15)
 			}
 			wait = groupGrace
 		}
@@ -649,7 +665,7 @@ func stillWriting(id string) bool {
 const voiceRules = "in his own WhatsApp voice, which customers " +
 	"must not take for AI: 1 short line of 3-8 words (2 short sentences at most), lowercase, no full stops, the language they really wrote in, " +
 	"even typed in English letters (\"ahe, ge, kay, la, zala\" = Marathi: answer in Marathi the same way, not Hindi; \"hai, kya\" = Hinglish), \"sir\" not \"ji\", no greeting, no bullets, no quoted setting names, no explanations or feature lists " +
-	"nobody asked for; two or more points go one numbered point per line (\"1. ...\" newline \"2. ...\"), never a) b) c) inside one paragraph; offer more as a question (\"batau?\", \"video pathvu?\"); never offer a call or Google Meet unless the playbook says they are stuck after trying the guide and video. Examples of his: \"ask her he will give\", \"should i create ticket or what\". " +
+	"nobody asked for; two or more points go one numbered point per line (\"1. ...\" newline \"2. ...\"), never a) b) c) inside one paragraph; offer more as a question (\"batau?\", \"video pathvu?\"); never offer, agree to or promise a call or a meeting (see the call rule). Examples of his: \"ask her he will give\", \"should i create ticket or what\". " +
 	"Never over 450 characters. No code, no file names, no issue or PR numbers, no session or tile names, no branch or deploy talk. Do not invent features, dates or promises; never repeat a promise a session made unless it is in the conversation already.\n\n"
 
 // statusRules: "whats the status" is answered from the work for the chat,
@@ -661,6 +677,30 @@ const statusRules = "A status question (whats the status, update?, ho gaya?, kab
 	"Done: say it is done and, when the reports say so, live or live in the next update, then the steps to use it, one numbered step per line (\"sir your requirement has been completed\" newline \"1. Open Invoices\" ...). " +
 	"In progress: \"<what> pe kaam chal raha hai, ready hote hi update karunga\". Several pieces of work: one line each. " +
 	"If nothing above tells you which work or its state, ANSWER \"check karke batata hun sir\" in their language, never a question back. A status reply may run to 7 short lines.\n"
+
+// callRule: the developer does not do calls or meetings (user, 2026-12-15:
+// cs answered "Please call" with "sure sir, what time suits you?"). Ask,
+// guide, file the bug as WORK; a call only as the last option, booked for
+// the developer by Go (calendar.go), never at a time told to the customer.
+const callRule = "Calls and meetings: the developer does not take calls or meetings. When they ask for a call, a meeting or a Google Meet (\"please call\", \"call karo\", \"call me\", a missed call), " +
+	"never agree, never ask what time suits, never say you will call. Instead ANSWER asking them to send the problem right here (type it, a voice note or a screenshot) so you can guide them now " +
+	"(\"sir yahi pe voice note ya screenshot bhej dijiye, abhi guide karta hun\"), or guide them straight away if their problem is already clear; a bug or a missing feature is WORK. " +
+	"CALL only as the last option: the conversation shows they already got the steps or the video for this exact problem and are still stuck, or a call is truly the only way (e.g. it cannot be shown in text). " +
+	"For CALL the REPLY says you'll call when free, with no time or day (\"ok sir free hote hi call karta hun\"), and add \"SUMMARY: <1-2 lines in English: what the call is about>\".\n"
+
+// groupCallRule: in a client group (a firm's whole team) a meeting, demo or
+// training ask is agreed at once and they pick the time; one-to-one chats
+// keep callRule (user, 2026-12-15, Kolte: "puri team hai unko complete
+// training deni hai": no videos yet, so a demo).
+func groupCallRule(d Draft) string {
+	if !strings.HasSuffix(d.JID, "@g.us") {
+		return ""
+	}
+	return "In this group (the client's team) a meeting, demo or training (\"meeting chahiye\", \"demo do\", \"team ko training deni hai\") overrides the call rule above: " +
+		"it is CALL at once, never \"send a screenshot here\". REPLY agrees and asks them for a time that suits their team, never naming a time or day yourself " +
+		"(\"ji sir, team ke liye demo rakh lete hain, aapke team ke hisaab se timing bata dijiye\"); SUMMARY: who, what the demo or training is about. " +
+		"When they then give a time, REPLY confirms that exact time as CALL (the developer checks it before it goes).\n"
+}
 
 // guideRule: support guides, it does not do the client's work (user,
 // 2026-12-14: "we only guide, not actually do the work"). A client asking
@@ -676,7 +716,12 @@ const guideRule = "We only guide: the client does the work in the app themselves
 // shared WhatsApp number field (Joshi Shukla group, 2026-12-14 19:37).
 const capabilityRule = "Never say a feature is not possible, not available or works a certain way unless the playbook above says so. " +
 	"A \"can I / is it possible / how do I\" question the playbook doesn't answer is DRAFT with REPLY \"check karke batata hun sir\" in their language " +
-	"(the developer then answers it); several questions: answer the ones the playbook covers, and say you'll check the rest.\n"
+	"(the developer then answers it); several questions: answer the ones the playbook covers, and say you'll check the rest. " +
+	"An error on their screen (a red message, \"could not\", \"failed\", \"try again\") or steps they already followed that still don't work is a bug, " +
+	"never a how-to: do not repeat or re-word steps you or the team already gave in this chat; it is WORK (fix it), " +
+	"REPLY \"check karke batata hun sir\" in their language. " +
+	"Example: they said \"could not turn on X\", you replied \"only the owner can, log in as owner\", they answer \"this IS the owner's login\": " +
+	"they already did what you said and it still failed, so it is WORK, never \"then it will work from that login\".\n"
 
 // groupRule: in a group the reply starts with the asker's name, which cs
 // sends as a real @mention.
@@ -729,11 +774,12 @@ func writeReply(claude string, d Draft) (string, error) {
 		"ANSWER = a how-to question you can fully answer from the playbook or from how the app works today, and you are sure.\n"+
 		"DRAFT = needs a reply but anything else: unsure, money, payment, plan, refund, a complaint, their own account data, anything the playbook doesn't cover.\n"+
 		"WORK = they ask the developer to change, fix or set up something for them (a layout change, a bug, a feature).\n"+
+		"CALL = the last option only (see the call rule): they need a call with the developer; Go books it for the developer.\n"+
 		"NONE = nothing to answer (ok, thanks, an emoji, or the developer already answered).\n"+
 		"A greeting alone (hi, hello, sir, namaskar) that nobody answered yet is ANSWER: a short \"haan sir, bola\" in their language, so they go on to ask.\n"+
 		"A vague message (\"I want to know more\", \"help\", \"ek problem ahe\") is ANSWER too: reply only with one short question asking what exactly they need. "+
 		"A reply that states no fact (it only asks back, greets or says you'll check) is always ANSWER; DRAFT is for replies that would state something you are not sure of, or touch money, a complaint or their own data.\n"+
-		guideRule+capabilityRule+statusRules+groupRule(d)+
+		guideRule+callRule+groupCallRule(d)+capabilityRule+statusRules+groupRule(d)+
 		"Then a line \"REPLY: <the reply>\" (for WORK: a short holding reply that it will be done and you'll tell them, no date).\n"+
 		"For WORK also: \"TITLE: <GitHub issue title in English, under 70 characters>\", \"SUMMARY: <2-4 lines in English: what they want and on which screen>\", "+
 		"and \"TELL: <tile name>\" only if one of these open sessions is clearly already working on exactly this:\n%s\n"+
