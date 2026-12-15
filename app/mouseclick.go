@@ -134,6 +134,9 @@ func (m *home) handleGridMouse(msg tea.MouseMsg) (tea.Cmd, bool) {
 		return nil, false
 	}
 	entry := rows[hit.idx].row
+	if e := entry.External; e != nil && e.Label == whatsAppLiveLabel && msg.Button == tea.MouseButtonLeft && m.liveButtonHit(hit, msg.X, msg.Y) {
+		return m.toggleLiveButton(), true // the title's stop / resume button
+	}
 	switch msg.Button {
 	case tea.MouseButtonWheelUp, tea.MouseButtonWheelDown:
 		if e := entry.External; e != nil && e.Kind == session.KindTerminal {
