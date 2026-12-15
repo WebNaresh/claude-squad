@@ -37,6 +37,8 @@ type waPanel struct {
 	editID     string
 	add        *waAdd // a: linking a chat
 	note       string
+	filter     string // /: only linked chats whose name or project has it
+	filtering  bool   // typing the filter
 }
 
 // waAdd links a chat: type to find it, then pick the project.
@@ -108,10 +110,37 @@ func (m *home) handleWhatsAppKey(msg tea.KeyMsg) tea.Cmd {
 	if p.add != nil {
 		return m.waAddKey(msg)
 	}
-	drafts, links := readyDrafts(), whatsapp.ReadLinks()
+	if p.filtering {
+		switch k {
+		case "esc":
+			p.filter, p.filtering = "", false
+		case "enter":
+			p.filtering = false
+		case "backspace":
+			if r := []rune(p.filter); len(r) > 0 {
+				p.filter = string(r[:len(r)-1])
+			}
+		default:
+			if len(msg.Runes) > 0 {
+				p.filter += string(msg.Runes)
+			}
+		}
+		p.chat = 0
+		return nil
+	}
+	drafts, links := readyDrafts(), waLinks(p.filter)
 	p.note = ""
+	if strings.HasPrefix(k, "/") { // search; typed fast, "/xlr" comes as one key
+		p.focusChats, p.filtering, p.chat = true, true, 0
+		p.filter = strings.TrimPrefix(k, "/")
+		return nil
+	}
 	switch k {
 	case "esc", "q", "ctrl+q":
+		if p.filter != "" && k == "esc" { // first Esc clears the search
+			p.filter, p.chat = "", 0
+			return nil
+		}
 		m.closeWhatsApp()
 	case "tab":
 		p.focusChats = !p.focusChats
@@ -429,11 +458,14 @@ func (m *home) renderWhatsAppLinked(st whatsapp.Status) []string {
 		p = &waPanel{}
 	}
 	rows := []string{"✓ Linked as " + st.Phone, waDim.Render(waAutoLine()),
-		waDim.Render(waLeadsLine()), ""}
+		waDim.Render(waLeadsLine()),
+		// shown, not switched here: the campaign sends to clients on its own
+		waDim.Render(runewidth.Truncate("Campaign: "+whatsapp.CampaignSummary()+" · cs whatsapp campaign", waWidth, "…")),
+		waDim.Render(runewidth.Truncate(waCalendarLine(), waWidth, "…")), ""}
 	if p.add != nil {
 		return append(rows, m.renderWhatsAppAdd(p.add)...)
 	}
-	drafts, links := readyDrafts(), whatsapp.ReadLinks()
+	drafts := readyDrafts()
 	head := func(s string, on bool) string {
 		if on {
 			return waHead.Render("▸ " + s)
@@ -453,10 +485,26 @@ func (m *home) renderWhatsAppLinked(st whatsapp.Status) []string {
 		title += fmt.Sprintf(" · done by cs today (%d)", byCS)
 	}
 	rows = append(rows, head(title, !p.focusChats))
-	if len(drafts) == 0 {
+	if p.focusChats { // the chats list has the room; drafts wait one Tab away
+		drafts = nil
+	}
+	if !p.focusChats && len(drafts) == 0 {
 		rows = append(rows, waDim.Render("  None. A question in a linked chat gets a draft reply here."))
 	}
+	// At most 10 drafts at once, scrolled to the selected one.
+	dFirst, dLast := 0, len(drafts)
+	if len(drafts) > 10 {
+		sel := min(p.draft, len(drafts)-1)
+		dFirst = max(0, min(sel-4, len(drafts)-10))
+		dLast = dFirst + 10
+		if dFirst > 0 {
+			rows = append(rows, waDim.Render(fmt.Sprintf("  ↑ %d more", dFirst)))
+		}
+	}
 	for i, d := range drafts {
+		if i < dFirst || i >= dLast {
+			continue
+		}
 		label := fmt.Sprintf("%s · %s · %s", d.Chat, d.From, ago(d.At))
 		switch d.State {
 		case "writing":
@@ -498,38 +546,30 @@ func (m *home) renderWhatsAppLinked(st whatsapp.Status) []string {
 			rows = append(rows, "  "+label)
 		}
 	}
+	if dLast < len(drafts) {
+		rows = append(rows, waDim.Render(fmt.Sprintf("  ↓ %d more", len(drafts)-dLast)))
+	}
 	// A draft that failed (Claude error, Ollama down) says so instead of vanishing.
+	failed := 0
 	for _, d := range whatsapp.ReadDrafts() {
-		if d.State == "failed" && time.Since(d.At) < 24*time.Hour {
+		if d.State != "failed" || time.Since(d.At) > 24*time.Hour || p.focusChats {
+			continue
+		}
+		if failed++; failed <= 3 {
 			rows = append(rows, waDim.Render(runewidth.Truncate(fmt.Sprintf("  ✗ %s · %s: no draft (%s)", d.Chat, ago(d.At), d.Note), waWidth, "…")))
 		}
 	}
-	rows = append(rows, "", head(fmt.Sprintf("Linked chats (%d)", len(links)), p.focusChats))
-	if len(links) == 0 {
-		rows = append(rows, waDim.Render("  None yet: press a to link a group or contact to a project."),
-			waDim.Render("  Other chats (friends, family) are never answered."))
+	if failed > 3 {
+		rows = append(rows, waDim.Render(fmt.Sprintf("  ✗ %d more failed today", failed-3)))
 	}
-	for i, l := range links {
-		mode := map[string]string{"auto": "auto", "draft": "drafts", "off": "off"}[l.Mode]
-		switch {
-		case l.Group && l.Team:
-			mode += " · team"
-		case l.Group && !l.Auto:
-			mode += " · client group"
-		}
-		line := runewidth.Truncate(fmt.Sprintf("%s → %s · %s", l.Name, filepath.Base(l.Project), mode), waWidth-4, "…")
-		if i == p.chat && p.focusChats {
-			rows = append(rows, waSel.Render("  "+line+" "))
-		} else {
-			rows = append(rows, "  "+line)
-		}
-	}
+	rows = append(rows, "")
+	rows = append(rows, m.renderWALinks(p, head)...)
 	if p.note != "" {
 		rows = append(rows, "", p.note)
 	}
-	keys := "Enter send · e edit · d drop · z unsend · Tab chats · Esc\np auto-reply · f follow-ups · u unlink"
+	keys := "Enter send · e edit · d drop · z unsend · Tab linked chats · Esc close\np auto-reply · f follow-ups · u unlink"
 	if p.focusChats {
-		keys = "a link · x unlink · m auto/drafts · t team/client group · Tab drafts · Esc\np auto-reply · f follow-ups"
+		keys = "/ search · a link · x unlink · m auto/drafts · t team/client · Tab drafts\np auto-reply · f follow-ups · Esc close"
 	}
 	return append(rows, "", waDim.Render(keys))
 }
@@ -569,4 +609,16 @@ func (m *home) renderWhatsAppAdd(a *waAdd) []string {
 	}
 	return append(rows, "", waDim.Render("Its questions get a draft written from this project's code."),
 		waDim.Render("↑↓ choose · Enter link · Esc cancel"))
+}
+
+// waCalendarLine says where call tasks go: the developer's Google Calendar, or
+// an add-to-calendar link sent to them on WhatsApp when none is connected.
+func waCalendarLine() string {
+	if ok, cal := whatsapp.CalendarConnected(); ok {
+		if cal == "" {
+			cal = "primary"
+		}
+		return "Calls: booked in Google Calendar (" + cal + ") · cs whatsapp calendar"
+	}
+	return "Calls: sent to you as a calendar link · cs whatsapp calendar connect"
 }
