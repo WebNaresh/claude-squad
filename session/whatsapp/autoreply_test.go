@@ -22,6 +22,7 @@ func TestParsePlan(t *testing.T) {
 		{"None of the guides fit.\nREPLY: hmm", "DRAFT", ""},
 		{"Found the matching guide; writing the reply now.\n\nANSWER\nREPLY: sir he guide bagha\nhttps://x.in/g", "ANSWER", "sir he guide bagha\nhttps://x.in/g"},
 		{"NO_REPLY", "NONE", ""},
+		{"CALL\nREPLY: ok sir free hote hi call karta hun\nSUMMARY: x", "CALL", "ok sir free hote hi call karta hun"},
 		{"just some text", "DRAFT", "just some text"},
 		{"ANSWER\n(no reply line)", "DRAFT", "(no reply line)"},
 		{"WORK\nREPLY: karun deto sir\nSUMMARY: wants layout", "DRAFT", "karun deto sir"}, // no title: never filed
@@ -227,10 +228,38 @@ func TestAutoReply(t *testing.T) {
 		t.Errorf("Mode: draft ignored: %+v", d)
 	}
 
+	// Calls (user, 2026-12-15): a reply that agrees to a call is held; a
+	// CALL (last option) books a task for the developer, no time told.
+	_ = os.WriteFile(ContactNotesPath(cust.String()), []byte("# x\nMode: auto\n## Log\n"), 0o600)
+	var tasks []string
+	callTask = func(name, key, what string) (string, error) {
+		tasks = append(tasks, name+"|"+key+"|"+what)
+		return "call task: booked", nil
+	}
+	_ = changeAuto(func(s *autoState) { s.Sent = nil })
+	say("ANSWER\nREPLY: sure sir, what time suits you?")
+	if d := settle(msg(cust, "Please call", false)); d.State != "ready" || !strings.Contains(d.Note, "call") || len(tasks) != 0 {
+		t.Errorf("call promise sent: %+v", d)
+	}
+	_ = changeAuto(func(s *autoState) { s.Sent = nil })
+	say("CALL\nREPLY: ok sir 4 baje call karta hun\nSUMMARY: DSC status")
+	if d := settle(msg(cust, "still not working, call", false)); d.State != "ready" || !strings.Contains(d.Note, "time") || len(tasks) != 0 {
+		t.Errorf("call time promised: %+v", d)
+	}
+	_ = changeAuto(func(s *autoState) { s.Sent = nil })
+	before := len(sent)
+	say("CALL\nREPLY: ok sir free hote hi call karta hun\nSUMMARY: DSC status check still fails after the video")
+	if d := settle(msg(cust, "video dekha, still not working", false)); d.State != "auto" || len(sent) != before+1 ||
+		len(tasks) != 1 || !strings.Contains(tasks[0], "DSC status check") || !strings.Contains(d.Note, "call task") {
+		t.Errorf("call: %+v tasks=%v", d, tasks)
+	}
+
 	// Dry run: shown, never sent.
 	_ = os.WriteFile(ContactNotesPath(cust.String()), []byte("# x\nMode: auto\n## Log\n"), 0o600)
+	_ = changeAuto(func(s *autoState) { s.Sent = nil })
+	say("ANSWER\nREPLY: ho sir")
 	_ = SetAutoMode("dry")
-	before := len(sent)
+	before = len(sent)
 	if d := settle(msg(cust, "report kasa kadhu", false)); d.State != "ready" || !strings.Contains(d.Note, "dry run") || len(sent) != before {
 		t.Errorf("dry: %+v", d)
 	}
