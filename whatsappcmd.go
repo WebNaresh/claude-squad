@@ -39,7 +39,7 @@ var whatsappCmd = &cobra.Command{
 		"watching: chats whose replies go to a Claude tile. unwatch <name|number>: stop that (no name, inside a tile: all of its chats).\n" +
 		"calendar [connect|disconnect|status|task <name> <number> <what>]: where call tasks go. Replies never promise a call; only when a customer is still stuck after the guide (last option) cs books a 30-min \"Call <name>\" at your next free slot and tells the customer no time. connect = your Google Calendar (cs adds it there); always also a message to your own WhatsApp with an add-to-calendar link.\n" +
 		"pause [chat] / resume [chat]: stop every automatic message at once (auto-replies and campaign; drafts still wait for you), or with a chat name only that chat (drafts only for it). resume puts back what was on.\n" +
-		"campaign [on|signups|off|now|welcome <number> <name> [library]|preview [n] [number]|import <file.csv> [project]|stop|resume <number>|list]: marketing follow-up that SENDS on its own once on (default off; signups = only new sign-ups get a personal welcome the moment the playbook `signup-alert:` alert arrives, then follow-ups): people who sent the playbook's `enquiry:` text, plus imported numbers (CSV phone,name,status,note; status paid or skip: <why> = never message), get up to 4 messages days apart, 10:00-19:30 IST, 10 new people and 20 messages a day; stops when they reply (auto-reply takes over), say stop, or are imported as paid. preview writes the next messages without sending.\n" +
+		"campaign [on|signups|off|now|welcome <number> <name> [library]|preview [n] [number]|import <file.csv> [project]|stop|resume <number>|list]: marketing follow-up that SENDS on its own once on (default off; signups = only new sign-ups get a personal welcome the moment the playbook `signup-alert:` alert arrives, then follow-ups): people who sent the playbook's `enquiry:` text, plus imported numbers (CSV phone,name,status,note; status paid or skip: <why> = never message), get up to 4 messages days apart, 10:00-19:30 IST, 10 new people and 20 messages a day; stops when they reply (auto-reply takes over), say stop, or are imported as paid. preview writes the next messages without sending. learn = the weekly pitch review now: sales points with positive answers go first in the playbook, points tried 6+ times with none are deleted.\n" +
 		"leads [on|off|now]: lead follow-up: a chat about a project that went quiet 3+ days gets a nudge as a draft (never sent on its own); now = look today instead of at the next hourly check. No argument: the switch and the last week's follow-ups.\n" +
 		"link <chat> <project> [auto|draft|off]: tie a chat to a project so cs answers it (auto = simple answers go out; draft = always ask); project \"-\" unlinks.\n" +
 		"live [-n 30]: the live feed of auto-reply: messages in, typing, Sonnet's decision, what was sent and by which session. Keep it open in a terminal tile.\n" +
@@ -660,6 +660,13 @@ func campaignCmd(args []string) error {
 			return err
 		}
 		fmt.Println("asked the runner to look now (it still sends only 10:00-19:30 IST, 5-20 min apart, within the daily caps)")
+	case "learn":
+		// the weekly pitch review, now (session/whatsapp/pitchlearn.go)
+		fmt.Println("reviewing which sales points got positive answers (last 30 days)…")
+		for _, l := range whatsapp.PitchLearn("", projects, time.Now()) {
+			fmt.Println("  " + l)
+		}
+		return nil
 	case "preview":
 		n := 4
 		if len(args) > 1 {
