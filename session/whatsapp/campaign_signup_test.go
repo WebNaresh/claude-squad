@@ -1,6 +1,7 @@
 package whatsapp
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -158,7 +159,7 @@ func TestCampaignReplyRule(t *testing.T) {
 		s.Leads[k] = &CampLead{Key: k, Project: project, Source: "signup", Note: "just signed up", Talking: true,
 			Sent: []CampMsg{{Step: 1, At: *now, Text: "kitni seats?"}}}
 	})
-	if r := campaignReplyRule(k); !strings.Contains(r, "never REACT") || !strings.Contains(r, "kabhi bhi") {
+	if r := campaignReplyRule(k); !strings.Contains(r, "objection") || !strings.Contains(r, "Never assume they use Abhyasika") {
 		t.Fatalf("rule: %q", r)
 	}
 	_ = changeCamp(func(s *campState) { s.Leads[k].Stopped = "stop asked" })
@@ -174,6 +175,11 @@ func TestCampaignReplyRule(t *testing.T) {
 
 func TestTalkingFollowUps(t *testing.T) {
 	project, sent, now := campSetup(t)
+	n := 0
+	campaignWrite = func(claude, project string, l *CampLead, examples string) (string, error) {
+		n++
+		return fmt.Sprintf("SEND\nREPLY: message number %d for this owner today sir", n), nil
+	}
 	k := "919800000099@s.whatsapp.net"
 	_ = changeCamp(func(s *campState) {
 		s.Leads[k] = &CampLead{Key: k, Name: "Sharangdhar", Project: project, Source: "signup", Added: *now, NextAt: now.Add(time.Hour)}
@@ -287,5 +293,84 @@ func TestOwnerStatusStopsPaidAndFeedsProgress(t *testing.T) {
 	}
 	if strings.Contains(readCamp().Leads["919800000203@s.whatsapp.net"].Note, "right now") {
 		t.Error("live status saved into the lead's note")
+	}
+}
+
+func TestLastOursAsked(t *testing.T) {
+	_, _, now := campSetup(t)
+	k := "919800000066@s.whatsapp.net"
+	storeMessages(k, Record{ID: "q1", At: *now, FromMe: true, Text: "kitni seats hain sir?"}, Record{ID: "q2", At: now.Add(time.Minute), Text: "126"})
+	if !lastOursAsked(k) {
+		t.Fatal("question missed")
+	}
+	storeMessages(k, Record{ID: "q3", At: now.Add(2 * time.Minute), FromMe: true, Text: "badiya sir, pehla student admit karke dekhiye"})
+	if lastOursAsked(k) {
+		t.Fatal("statement taken as a question")
+	}
+}
+
+func TestRepeatedLineHeld(t *testing.T) {
+	project, _, now := campSetup(t)
+	k := "919800000055@s.whatsapp.net"
+	storeMessages(k, Record{ID: "p1", At: *now, FromMe: true, Text: "badiya sir\nkoi bhi sawal ho to kabhi bhi yahin message kar dijiye"})
+	if g := campGuard("acha sir\nKoi bhi sawal ho, to kabhi bhi yahin message kar dijiye!", project, k); !strings.Contains(g, "repeats") {
+		t.Fatalf("repeat not held: %q", g)
+	}
+	if g := campGuard("badiya sir\nusme fee reminder WhatsApp pe jaata hai?", project, k); g != "" {
+		t.Fatalf("short common line held: %q", g)
+	}
+}
+
+func TestPauseAllAndChat(t *testing.T) {
+	project, sent, now := campSetup(t)
+	_ = SetAutoMode("on")
+	_ = SetCampaignMode("on")
+	if err := PauseAll(); err != nil {
+		t.Fatal(err)
+	}
+	if readAuto().Mode != "off" || CampaignMode() != "off" || Paused().IsZero() || !strings.Contains(CampaignSummary(), "paused") {
+		t.Fatalf("pause: %s %s %s", readAuto().Mode, CampaignMode(), CampaignSummary())
+	}
+	if err := ResumeAll(); err != nil || readAuto().Mode != "on" || CampaignMode() != "on" || !Paused().IsZero() {
+		t.Fatalf("resume: %v %s %s", err, readAuto().Mode, CampaignMode())
+	}
+	// One chat: drafts only, and the campaign leaves it alone.
+	k := "919800000044@s.whatsapp.net"
+	_ = writeJSON(filepath.Join(Dir(), "chats.json"), []Chat{{JID: k, Name: "Abhishek Test", Saved: true}})
+	_ = changeCamp(func(s *campState) {
+		s.Leads[k] = &CampLead{Key: k, Name: "Abhishek Test", Project: project, Source: "import", Added: *now, NextAt: *now}
+	})
+	if _, err := PauseChat("Abhishek Test"); err != nil {
+		t.Fatal(err)
+	}
+	if contactMode(k) != "draft" || readCamp().Leads[k].Stopped != "paused by you" {
+		t.Fatalf("chat pause: %q %+v", contactMode(k), readCamp().Leads[k])
+	}
+	r := &Runner{Log: t.Logf, Projects: func() []string { return []string{project} }}
+	r.campaignTick(func(string) (bool, error) { return true, nil })
+	if len(*sent) != 0 {
+		t.Fatal("paused chat messaged")
+	}
+	if _, err := ResumeChat("Abhishek Test"); err != nil || contactMode(k) != "auto" || readCamp().Leads[k].Stopped != "" {
+		t.Fatalf("chat resume: %v %q %+v", err, contactMode(k), readCamp().Leads[k])
+	}
+	_ = changeCamp(func(s *campState) { s.NextSend = time.Time{} })
+	r.campaignTick(func(string) (bool, error) { return true, nil })
+	if len(*sent) != 1 {
+		t.Fatal("resumed chat not messaged")
+	}
+}
+
+func TestPauseEndsWhenSwitchedOnElsewhere(t *testing.T) {
+	campSetup(t)
+	_ = SetAutoMode("on")
+	_ = PauseAll()
+	_ = writeJSON(pausePath(), pauseState{Auto: "on", Campaign: "on", At: time.Now().Add(-time.Minute)})
+	_ = SetAutoMode("dry") // the user turned auto-reply back on by command
+	if !Paused().IsZero() {
+		t.Fatal("still shown as paused")
+	}
+	if err := ResumeAll(); err == nil {
+		t.Fatal("resume restored stale modes")
 	}
 }
