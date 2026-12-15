@@ -693,7 +693,8 @@ func (r *Runner) campaignTick(onWA onWhatsApp) {
 	out, err := campaignWrite(r.Claude, l.Project, l, campExamples(s, l.Project))
 	draftMu.Unlock()
 	if err != nil {
-		r.Log("whatsapp: campaign message failed")
+		r.Log("whatsapp: campaign message failed: " + clip(oneLine(err.Error()), 200))
+		feed("📣 campaign: writing %s's message failed (%s), tries again in 30 min", l.Name, clip(oneLine(err.Error()), 80))
 		_ = changeCamp(func(st *campState) { st.NextSend = now.Add(30 * time.Minute) })
 		return
 	}
@@ -1193,15 +1194,31 @@ func EnrolSignup(project, phone, name, note string) error {
 		return fmt.Errorf("+%s is a teammate", phone)
 	}
 	{
-		added := false
+		added, signedUp := false, false
 		_ = changeCamp(func(s *campState) {
+			if l := s.Leads[key]; l != nil && l.Stopped == "" && l.Step > 0 {
+				// a lead we sent the sign-up link signed up (user,
+				// 2026-12-15: "track whether he registered"): the next
+				// follow-up is due now and goes to set-up, the writer sees
+				// the account through owner-status
+				l.Note = clip(l.Note+" | signed up "+campNow().In(ist).Format("2 Jan 15:04"), 300)
+				l.Talking, l.Nudges, l.NextAt = true, 0, campNow()
+				signedUp = true
+				return
+			}
 			if l := s.Leads[key]; l != nil && (l.Step > 0 || l.Stopped != "") {
-				return // already talking to them, or they said stop / paid
+				return // they said stop / paid
 			}
 			now := campNow()
 			s.Leads[key] = &CampLead{Key: key, Name: name, Project: project, Source: "signup", Note: note, Added: now, NextAt: now}
 			added = true
 		})
+		if signedUp {
+			feed("📣 %s (+%s) signed up after our chat: set-up help follows", name, phone)
+			appendContactLog(key, "signed up: "+note)
+			_ = RequestCampaign()
+			return nil
+		}
 		if !added {
 			return fmt.Errorf("already in the campaign (messaged, replied, stopped or paid)")
 		}
@@ -1250,7 +1267,27 @@ func campaignReplyRule(key string) string {
 	if l == nil || l.Stopped != "" || len(l.Sent) == 0 || campNow().Sub(l.Sent[len(l.Sent)-1].At) > 14*24*time.Hour {
 		return "" // a lead that said stop, paid or went silent is not chatted up
 	}
-	return "This person is a sales lead answering the developer (" + clip(l.Note, 160) + "). " + leadMeaning
+	return "This person is a sales lead answering the developer (" + clip(l.Note, 160) + "). Today is " + campNow().In(ist).Format("Monday 2006-01-02") + ". " + leadAccount(l) + leadMeaning
+}
+
+// leadAccount: whether the lead already has an account, from the
+// playbook's owner-status route (user, 2026-12-15 21:26: "send him the sign
+// up link and track whether he registered"). "" when there is no route or
+// it failed: the reply then goes by the chat alone.
+func leadAccount(l *CampLead) string {
+	if playbookRaw(l.Project, "owner-status") == "" {
+		return ""
+	}
+	st, err := ownerStatus(l.Project, strings.TrimSuffix(l.Key, "@s.whatsapp.net"))
+	switch {
+	case err != nil:
+		return ""
+	case !st.Found:
+		return "Account check: NOT signed up yet (no account on this number). "
+	case st.Paid:
+		return "Account check: signed up and paid. "
+	}
+	return "Account check: signed up, " + st.summary() + ". "
 }
 
 // ---- the owner's live status (user, 2026-12-15: "you also need the way to
@@ -1528,12 +1565,34 @@ const leadMeaning = "First work out what they MEAN, then answer that, like a sha
 	"Never assume they use Abhyasika: only the chat (or 'right now in the app') can say so. What their message usually means:\n" +
 	"- They already have their own / custom / other software, an app, Excel or a register (\"humne customize bana liya\", \"hamara software hai\", \"excel me karte\"): an objection, not set-up progress. " +
 	"Do not argue or run their tool down. Acknowledge it, then ask ONE question about ONE feature from the playbook's compare list (\"usme fee reminder students ko WhatsApp pe apne aap jaata hai?\"). " +
-	"If they say theirs lacks it: one line on how Abhyasika does it + the free trial. Each later message asks about a different feature, never the same one twice.\n" +
+	"If they say theirs lacks it: one line on how Abhyasika does it + the free trial. Each later message asks about a different feature, never the same one twice. " +
+	"Every answer that tells you how they work today is a chance: name their pain in their words and bridge it to the ONE playbook feature that solves it, concretely " +
+	"(\"group mein daalta hu\" → \"sir Abhyasika mein har student ko uske naam se seedha WhatsApp pe reminder jata hai, aapke apne number se, group ki zarurat nahi\"; " +
+	"\"register mein likhte\" → fees and renewals tracked by themselves). Never a feature the playbook doesn't list (user, 2026-12-15 21:47: \"in the chat you get their problem, and you highlight your feature\"). " +
+	"When they say \"later\" (after a year, next month, after exams, \"close this lead for now\", their current plan runs till a date): thank them warmly, never push; "+
+	"if they gave no date, ask when their current plan ends so you can message them then (\"sir aapka abhi wala plan kab khatam ho raha hai? us time main message kar dunga 🙂\"); "+
+	"add a line \"FOLLOWUP: YYYY-MM-DD\" about 15 days before the date they gave (only \"after a year\": today plus 11 months). "+
+	"When they say they paid for theirs (\"1 year ka buy kiya hai\"), ask once what it cost them (\"sir aapko kitne mein pada jo aapne liya?\"), then compare with our price for their seats (user, 2026-12-15 21:43).\n" +
 	"- An answer to our question (\"126\"): take it in a few words and give one next step that fits.\n" +
 	"- A question: answer it from the playbook.\n" +
 	"- No / not interested: thank them in one line, nothing more.\n" +
-	"- Only ok / thanks / 👍 and the developer's last message asked nothing: REACT (a follow-up comes later by itself). If our last message asked something, a short reply.\n" +
-	"Never send the same closing line (\"koi bhi sawal ho...\") twice in one chat. 1-3 short lines.\n"
+	"- Only ok / thanks / 👍 and the developer's last message asked nothing: it is never the end, move them ONE step along (user, 2026-12-15: \"it is not the end, tell him to sign up and start\"):\n"+
+	"  1. Not invited to try yet: ANSWER with the warm invite (free trial, the developer helps them set it up step by step).\n"+
+	"  2. Invited, and the account check says NOT signed up (or there is no check and nobody sent the sign-up link yet): ANSWER with the playbook's `signup:` link and one warm line, "+
+	"e.g. \"sir yeh link se 2 minute mein sign up ho jata hai: <link>. sign up karke mujhe bata dijiye, phir setup mein main step by step saath rahunga 🙂\". Never ask for payment.\n"+
+	"  3. Signed up: the next set-up step from the account check (seats, then members with fees, then fee reminders on), one step at a time.\n"+
+	"  4. Only when the same step was already sent and they just said ok again: REACT (a follow-up comes later by itself).\n"+
+	"  If our last message asked something, a short reply to that instead.\n" +
+	"Never send the same closing line (\"koi bhi sawal ho...\") twice in one chat. 1-3 short lines.\n" +
+	// user, 2026-12-15 (Abhishek Jagtap): "ek hi branch hai to badiya, 14 din
+	// free trial mein try karke dekhiye, face attendance ke alawa baaki sab"
+	// reads cold and won't convert.
+	"Tone: warm, supportive and confident, the developer himself helping a fellow owner, never a flat feature list. " +
+	"When you invite them to try, make it personal and reassuring, e.g. \"sir ek baar try karke dekhiye, setup mein main step by step aapke saath rahunga, aapko regret nahi hoga 🙂\". " +
+	"When their tool also has the feature (\"Face se hai\", \"Ha\"), say that's good and that Abhyasika has it too, then move on. " +
+	"Never tell them what Abhyasika lacks or list exceptions (\"X ke alawa\"). " +
+	"Price or plan questions: their seats' row from the playbook's Pricing, always with the value line " +
+	"(\"ek baar le liya to aapka 80-90% kaam apne aap ho jayega\") and the 14 free days (user, 2026-12-15 21:39).\n"
 
 // withOwnerStatus: a copy of l whose note carries the owner's live status
 // (never saved), and whether they have paid.
@@ -1548,4 +1607,32 @@ func withOwnerStatus(l *CampLead) (*CampLead, bool, error) {
 	c := *l
 	c.Note = clip(l.Note+" | right now in the app: "+st.summary(), 600)
 	return &c, false, nil
+}
+
+// scheduleLater: a lead who said "later" gets the next follow-up on that
+// date instead of the usual 2-4-7 days, so the campaign neither nags them
+// nor forgets them (user, 2026-12-15 22:42: Abhishek Jagtap "we will use
+// your software after one year, close this lead for now"). It returns the
+// date it saved, or "" when the chat is no campaign lead.
+func scheduleLater(key string, at time.Time, why string) string {
+	if at.Before(campNow()) || at.After(campNow().AddDate(2, 0, 0)) {
+		return ""
+	}
+	saved := ""
+	_ = changeCamp(func(s *campState) {
+		l := s.Leads[key]
+		if l == nil {
+			return
+		}
+		l.NextAt, l.Talking, l.Nudges = at, true, 0
+		if l.Stopped != "paid" {
+			l.Stopped = ""
+		}
+		l.Note = clip(l.Note+" | later: "+clip(oneLine(why), 80)+" → follow up "+at.In(ist).Format("2 Jan 2006"), 400)
+		saved = at.In(ist).Format("2 Jan 2006")
+	})
+	if saved != "" {
+		appendContactLog(key, "said later: follow up on "+saved)
+	}
+	return saved
 }
