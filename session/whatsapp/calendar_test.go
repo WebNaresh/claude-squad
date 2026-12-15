@@ -124,3 +124,23 @@ func TestCallTaskLinkThenCalendar(t *testing.T) {
 		t.Fatal("connected")
 	}
 }
+
+// A group's own time ("Sir 4 PM for team Gst") is when the demo is booked.
+func TestTheirTime(t *testing.T) {
+	now := time.Date(2026, 12, 15, 11, 52, 0, 0, ist)
+	for in, want := range map[string]string{
+		"demo\nTheir message: Sir 4 PM for team Gst": "15 Dec 16:00",
+		"x\nTheir message: kal 11 am":                "16 Dec 11:00",
+		"x\nTheir message: 10 am":                    "16 Dec 10:00", // passed today
+		"x\nTheir message: 4 baje":                   "15 Dec 16:00",
+		"x\nTheir message: 3:30 pm":                  "15 Dec 15:30",
+	} {
+		got, ok := theirTime(in, now)
+		if !ok || got.Format("02 Jan 15:04") != want {
+			t.Errorf("%q: %v %v, want %s", in, got, ok, want)
+		}
+	}
+	if _, ok := theirTime("Summary at 4 PM", now); ok {
+		t.Error("a time outside their message counted")
+	}
+}
