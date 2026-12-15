@@ -16,6 +16,7 @@ package whatsapp
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +31,7 @@ var groupGrace = 2 * time.Minute
 var teamCache struct {
 	sync.Mutex
 	users map[string]bool
+	proj  map[string]string // member → the project of their (first) team group
 	at    time.Time
 }
 
@@ -40,14 +42,20 @@ func teamUsers(cli *whatsmeow.Client) map[string]bool {
 	if teamCache.users != nil && (cli == nil || time.Since(teamCache.at) < 10*time.Minute) {
 		return teamCache.users
 	}
-	users := map[string]bool{}
+	users, proj := map[string]bool{}, map[string]string{}
+	add := func(u, project string) {
+		users[u] = true
+		if _, ok := proj[u]; !ok && project != "" {
+			proj[u] = project
+		}
+	}
 	for _, l := range ReadLinks() {
 		if !l.Team {
 			continue
 		}
 		for _, m := range ReadMessages(l.JID) { // fallback, and works offline
 			if !m.FromMe && m.Sender != "" {
-				users[strings.Split(m.Sender, "@")[0]] = true
+				add(strings.Split(m.Sender, "@")[0], l.Project)
 			}
 		}
 		if cli == nil {
@@ -66,12 +74,12 @@ func teamUsers(cli *whatsmeow.Client) map[string]bool {
 		for _, p := range info.Participants {
 			for _, j := range []types.JID{p.JID, p.PhoneNumber, p.LID} {
 				if j.User != "" {
-					users[j.User] = true
+					add(j.User, l.Project)
 				}
 			}
 		}
 	}
-	teamCache.users, teamCache.at = users, time.Now()
+	teamCache.users, teamCache.proj, teamCache.at = users, proj, time.Now()
 	if cli == nil {
 		teamCache.at = time.Time{} // stored senders only: read the members at the next chance
 	}
@@ -106,4 +114,47 @@ func clientGroup(key string) (Link, bool) {
 		}
 	}
 	return Link{}, false
+}
+
+// teammateProject: the project of the team group a teammate is in ("" if
+// they are not on the team).
+func teammateProject(cli *whatsmeow.Client, ids ...types.JID) string {
+	teamUsers(cli)
+	teamCache.Lock()
+	defer teamCache.Unlock()
+	for _, j := range ids {
+		if p := teamCache.proj[j.User]; j.User != "" && p != "" {
+			return p
+		}
+	}
+	return ""
+}
+
+// teammateLink links a teammate's one-to-one chat on their first message,
+// to their team group's project, on auto (user, 2026-12-15: Siddhi asked "is
+// this good enough to post on linkedin" and got nothing: teammates' own
+// chats were never linked). A chat you unlinked yourself stays unlinked.
+func (r *Runner) teammateLink(cli *whatsmeow.Client, info types.MessageInfo, key string) (Link, bool) {
+	if info.IsGroup {
+		return Link{}, false
+	}
+	for _, n := range readAuto().Never {
+		if n == key || n == info.Chat.String() {
+			return Link{}, false
+		}
+	}
+	p := teammateProject(cli, info.Sender, info.SenderAlt, info.Chat)
+	if p == "" {
+		return Link{}, false
+	}
+	name := chatName(key, nil)
+	if name == "" || name == key {
+		name = info.PushName
+	}
+	l := Link{JID: key, Name: name, Project: p, Mode: "auto", Auto: true, Mate: true}
+	if err := SetLink(l); err != nil {
+		return Link{}, false
+	}
+	feed("   %s → linked to %s (a teammate)", name, filepath.Base(p))
+	return l, true
 }
