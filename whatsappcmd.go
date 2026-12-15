@@ -38,7 +38,8 @@ var whatsappCmd = &cobra.Command{
 		"history [name|number] [-n 20]: what cs sent there, and from which Claude session (tile, session id, project).\n" +
 		"watching: chats whose replies go to a Claude tile. unwatch <name|number>: stop that (no name, inside a tile: all of its chats).\n" +
 		"calendar [connect|disconnect|status|task <name> <number> <what>]: where call tasks go. Replies never promise a call; only when a customer is still stuck after the guide (last option) cs books a 30-min \"Call <name>\" at your next free slot and tells the customer no time. connect = your Google Calendar (cs adds it there); always also a message to your own WhatsApp with an add-to-calendar link.\n" +
-		"campaign [on|signups|off|now|welcome <number> <name> [library]|preview [n]|import <file.csv> [project]|stop|resume <number>|list]: marketing follow-up that SENDS on its own once on (default off; signups = only new sign-ups get a personal welcome the moment the playbook `signup-alert:` alert arrives, then follow-ups): people who sent the playbook's `enquiry:` text, plus imported numbers (CSV phone,name,status,note; status paid or skip: <why> = never message), get up to 4 messages days apart, 10:00-19:30 IST, 10 new people and 20 messages a day; stops when they reply (auto-reply takes over), say stop, or are imported as paid. preview writes the next messages without sending.\n" +
+		"pause [chat] / resume [chat]: stop every automatic message at once (auto-replies and campaign; drafts still wait for you), or with a chat name only that chat (drafts only for it). resume puts back what was on.\n" +
+		"campaign [on|signups|off|now|welcome <number> <name> [library]|preview [n] [number]|import <file.csv> [project]|stop|resume <number>|list]: marketing follow-up that SENDS on its own once on (default off; signups = only new sign-ups get a personal welcome the moment the playbook `signup-alert:` alert arrives, then follow-ups): people who sent the playbook's `enquiry:` text, plus imported numbers (CSV phone,name,status,note; status paid or skip: <why> = never message), get up to 4 messages days apart, 10:00-19:30 IST, 10 new people and 20 messages a day; stops when they reply (auto-reply takes over), say stop, or are imported as paid. preview writes the next messages without sending.\n" +
 		"leads [on|off|now]: lead follow-up: a chat about a project that went quiet 3+ days gets a nudge as a draft (never sent on its own); now = look today instead of at the next hourly check. No argument: the switch and the last week's follow-ups.\n" +
 		"link <chat> <project> [auto|draft|off]: tie a chat to a project so cs answers it (auto = simple answers go out; draft = always ask); project \"-\" unlinks.\n" +
 		"live [-n 30]: the live feed of auto-reply: messages in, typing, Sonnet's decision, what was sent and by which session. Keep it open in a terminal tile.\n" +
@@ -116,7 +117,11 @@ var whatsappCmd = &cobra.Command{
 		case "live":
 			n, _ := cmd.Flags().GetInt("n")
 			fmt.Println("WhatsApp live · ← in  → out  … typing")
-			fmt.Printf("auto-reply %s · follow-ups %s\n", whatsapp.AutoMode(), map[bool]string{true: "on", false: "off"}[whatsapp.LeadsOn()])
+			fmt.Printf("auto-reply %s · follow-ups %s · campaign %s\n", whatsapp.AutoMode(), map[bool]string{true: "on", false: "off"}[whatsapp.LeadsOn()], whatsapp.CampaignMode())
+			if !whatsapp.Paused().IsZero() {
+				fmt.Println("⏸ PAUSED since " + whatsapp.Paused().Local().Format("15:04") + ": nothing automatic goes out")
+			}
+			fmt.Println("keys (click this pane first): p = pause every automatic message · r = resume")
 			lines := whatsapp.FeedTail(n)
 			for _, l := range lines {
 				fmt.Println(l)
@@ -128,6 +133,9 @@ var whatsappCmd = &cobra.Command{
 			sig := make(chan os.Signal, 1)
 			signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 			go func() { <-sig; close(stop) }()
+			if restore := liveKeys(); restore != nil {
+				defer restore()
+			}
 			whatsapp.FollowFeed(os.Stdout, stop)
 		case "read":
 			q := strings.Join(args[1:], " ")
@@ -356,6 +364,29 @@ var whatsappCmd = &cobra.Command{
 			}
 		case "campaign":
 			return campaignCmd(args[1:])
+		case "pause":
+			if len(args) > 1 { // one chat: it gets drafts only from now on
+				return whatsappPauseChat(strings.Join(args[1:], " "))
+			}
+			if err := whatsapp.PauseAll(); err != nil {
+				return err
+			}
+			fmt.Println("paused: no auto-replies and no campaign messages go out; drafts still wait for you. Back on: cs whatsapp resume")
+			return nil
+		case "resume":
+			if len(args) > 1 {
+				name, err := whatsapp.ResumeChat(strings.Join(args[1:], " "))
+				if err != nil {
+					return err
+				}
+				fmt.Printf("%s: replies and follow-ups go out on their own again\n", name)
+				return nil
+			}
+			if err := whatsapp.ResumeAll(); err != nil {
+				return err
+			}
+			fmt.Println("resumed: auto-replies and the campaign are back as they were")
+			return nil
 		case "calendar":
 			return calendarCmd(args[1:])
 		case "autoreply":
@@ -637,7 +668,11 @@ func campaignCmd(args []string) error {
 			}
 		}
 		fmt.Printf("writing the next message for up to %d leads (nothing is sent)…\n\n", n)
-		lines, err := whatsapp.PreviewCampaign("", projects, n)
+		only := ""
+		if len(args) > 2 {
+			only = args[2]
+		}
+		lines, err := whatsapp.PreviewCampaign("", projects, n, only)
 		for _, l := range lines {
 			fmt.Println(l + "\n")
 		}
@@ -695,7 +730,7 @@ func campaignCmd(args []string) error {
 		fmt.Println("stopped: " + key + " (cs whatsapp campaign resume " + strings.TrimSuffix(key, "@s.whatsapp.net") + " brings it back)")
 	case "", "list":
 	default:
-		return fmt.Errorf("cs whatsapp campaign [on|off|now|preview [n]|import <file.csv> [project]|stop|resume <number>|list]")
+		return fmt.Errorf("cs whatsapp campaign [on|off|now|preview [n] [number]|import <file.csv> [project]|stop|resume <number>|list]")
 	}
 	fmt.Println("campaign: " + whatsapp.CampaignSummary())
 	for i, l := range whatsapp.CampaignLeads() {
@@ -767,4 +802,60 @@ func calendarCmd(args []string) error {
 		return nil
 	}
 	return fmt.Errorf("cs whatsapp calendar [connect|disconnect|status|task <name> <number> <what>]")
+}
+
+// whatsappPauseChat: one chat gets drafts only and leaves the campaign.
+func whatsappPauseChat(chat string) error {
+	name, err := whatsapp.PauseChat(chat)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%s: nothing goes out on its own any more; replies wait as drafts for you, and the campaign stopped for them. Undo: cs whatsapp resume <same chat>\n", name)
+	return nil
+}
+
+// liveKeys: the live pane is the kill switch (user, 2026-12-15: "give one
+// button on WhatsApp live to stop the auto reply"). p pauses every automatic
+// message, r resumes; each prints its line into the feed. Keys are read one
+// at a time without echo; Ctrl+C still ends the pane. Returns the terminal
+// restore, or nil when stdin is not a terminal.
+func liveKeys() func() {
+	if fi, err := os.Stdin.Stat(); err != nil || fi.Mode()&os.ModeCharDevice == 0 {
+		return nil
+	}
+	get := exec.Command("stty", "-g") // stty acts on its stdin: the pane's terminal
+	get.Stdin = os.Stdin
+	saved, err := get.Output()
+	if err != nil {
+		return nil
+	}
+	stty := func(args ...string) {
+		c := exec.Command("stty", args...)
+		c.Stdin = os.Stdin
+		_ = c.Run()
+	}
+	stty("-icanon", "-echo", "min", "1")
+	go func() {
+		b := make([]byte, 1)
+		for {
+			if n, err := os.Stdin.Read(b); err != nil || n == 0 {
+				return
+			}
+			switch b[0] {
+			case 'p', 'P':
+				if err := whatsapp.PauseAll(); err != nil {
+					fmt.Println("pause failed: " + err.Error())
+				} else if !whatsapp.Paused().IsZero() {
+					fmt.Println("⏸ paused: no auto-replies, no campaign messages. Press r to resume")
+				}
+			case 'r', 'R':
+				if err := whatsapp.ResumeAll(); err != nil {
+					fmt.Println("resume: " + err.Error())
+				} else {
+					fmt.Println("▶ resumed: automatic messages are back as they were")
+				}
+			}
+		}
+	}()
+	return func() { stty(strings.TrimSpace(string(saved))) }
 }
