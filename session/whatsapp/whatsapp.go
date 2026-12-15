@@ -32,6 +32,7 @@ import (
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -332,7 +333,8 @@ type Runner struct {
 	pairing   bool
 	chatsAt   time.Time
 	leadsAt   time.Time
-	resumed   bool // resumeWaiting ran for this connection
+	campAt    time.Time // last campaign look (campaign.go)
+	resumed   bool      // resumeWaiting ran for this connection
 }
 
 // Run keeps WhatsApp linked and sends what's queued until stop closes.
@@ -386,6 +388,10 @@ func (r *Runner) step() {
 			setStatus(Status{State: "error", Error: err.Error()})
 			return
 		}
+		// a new link asks the phone for a year of history, not the recent
+		// default: old enquiries ("I want to know more…") reach the campaign
+		store.DeviceProps.RequireFullSync = proto.Bool(true)
+		store.DeviceProps.HistorySyncConfig.FullSyncDaysLimit = proto.Uint32(365)
 		cli = whatsmeow.NewClient(dev, nil)
 		cli.AddEventHandler(r.onEvent)
 		if dev.ID == nil {
@@ -455,6 +461,19 @@ func (r *Runner) step() {
 		if r.leadScanDue() {
 			r.leadsAt = time.Now()
 			go r.scanLeads()
+		}
+		if r.campaignDue() {
+			r.campAt = time.Now()
+			campTeam = func() map[string]bool { return teamUsers(cli) } // members by phone too
+			go r.campaignTick(func(phone string) (bool, error) {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				res, err := cli.IsOnWhatsApp(ctx, []string{"+" + phone})
+				if err != nil || len(res) == 0 {
+					return false, fmt.Errorf("unknown")
+				}
+				return res[0].IsIn, nil
+			})
 		}
 	}
 }
