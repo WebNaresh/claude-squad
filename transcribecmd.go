@@ -28,10 +28,15 @@ var transcribeCmd = &cobra.Command{
 	Long: "Any file ffmpeg reads: WhatsApp .opus/.ogg voice notes, .m4a, .mp3, .wav, .mp4/.mov screen recordings.\n" +
 		"Whisper large-v3-turbo runs on this Mac; English is cleaned by a local Ollama model; a mostly-Hindi file goes to Sarvam only\n" +
 		"when a Sarvam key is set (paid). `cs whatsapp status` shows which is on. Several files: each gets a \"== name\" header.\n" +
-		"A public http(s) link is downloaded first (up to 1 GB); a private GitHub attachment: download it with gh or curl, then pass the file.",
+		"A public http(s) link is downloaded first (up to 1 GB); a private GitHub attachment: download it with gh or curl, then pass the file.\n" +
+		"--sarvam: send it to Sarvam whatever the language (Hindi, Marathi, Hinglish, English): the more accurate text when whisper's is not\n" +
+		"good enough (paid, the audio leaves this Mac; needs a key: cs sarvam <key>).",
 	Args:         cobra.MinimumNArgs(1),
 	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if transcribeSarvam {
+			os.Setenv("CS_SARVAM", "force")
+		}
 		fmt.Fprintln(os.Stderr, whatsapp.VoiceSetup())
 		failed := 0
 		for _, f := range args {
@@ -72,7 +77,10 @@ var transcribeCmd = &cobra.Command{
 	},
 }
 
+var transcribeSarvam bool
+
 func init() {
+	transcribeCmd.Flags().BoolVar(&transcribeSarvam, "sarvam", false, "send to Sarvam whatever the language (more accurate, paid; needs the key)")
 	rootCmd.AddCommand(transcribeCmd)
 }
 
