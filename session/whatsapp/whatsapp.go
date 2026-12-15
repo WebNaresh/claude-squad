@@ -28,6 +28,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.mau.fi/whatsmeow"
@@ -327,14 +328,18 @@ type Runner struct {
 
 	connectedAt time.Time // messages older than this are history, never answered
 
-	mu        sync.Mutex
-	container *sqlstore.Container
-	client    *whatsmeow.Client
-	pairing   bool
-	chatsAt   time.Time
-	leadsAt   time.Time
-	campAt    time.Time // last campaign look (campaign.go)
-	resumed   bool      // resumeWaiting ran for this connection
+	mu         sync.Mutex
+	container  *sqlstore.Container
+	client     *whatsmeow.Client
+	pairing    bool
+	chatsAt    time.Time
+	chatsStale atomic.Bool // a group was joined or changed: reload the chat list now
+	leadsAt    time.Time
+	campAt     time.Time // last campaign look (campaign.go)
+	pitchAt    time.Time // last weekly pitch-review look (pitchlearn.go)
+	limitAt    time.Time // last look for drafts that failed on a Claude limit (limitretry.go)
+	limitRetry limitRetry
+	resumed    bool // resumeWaiting ran for this connection
 }
 
 // Run keeps WhatsApp linked and sends what's queued until stop closes.
@@ -446,7 +451,7 @@ func (r *Runner) step() {
 		return
 	}
 	if cli.IsLoggedIn() {
-		if time.Since(r.chatsAt) > 10*time.Minute {
+		if time.Since(r.chatsAt) > 10*time.Minute || r.chatsStale.Swap(false) {
 			r.saveChats(ctx, cli)
 			go r.markOnline(cli) // typing notices (typing.go)
 		}
@@ -461,6 +466,16 @@ func (r *Runner) step() {
 		if r.leadScanDue() {
 			r.leadsAt = time.Now()
 			go r.scanLeads()
+		}
+		if time.Since(r.limitAt) > time.Minute {
+			r.limitAt = time.Now()
+			go r.retryLimitFailed(time.Now())
+			go r.pauseNudges(time.Now()) // "?" after a pause mid-chat (pausenudge.go)
+			go r.morningAnswers(time.Now()) // night messages, answered from 7:00
+		}
+		if time.Since(r.pitchAt) > time.Hour || fileExists(pitchRequest()) {
+			r.pitchAt = time.Now()
+			go r.pitchLearnTick() // weekly pitch review (pitchlearn.go)
 		}
 		if r.campaignDue() {
 			r.campAt = time.Now()
@@ -556,6 +571,8 @@ func (r *Runner) onEvent(evt any) {
 			}
 			r.onMessage(cli, e)
 		}
+	case *events.JoinedGroup, *events.GroupInfo:
+		r.chatsStale.Store(true) // a new or renamed group shows up for sends at once
 	case *events.ChatPresence:
 		r.mu.Lock()
 		cli := r.client
@@ -645,6 +662,11 @@ func (r *Runner) sendQueued(ctx context.Context, cli *whatsmeow.Client) {
 		}
 		res := strings.TrimSuffix(f, ".json") + ".result"
 		jid, name, matches, err := resolve(ReadChats(), m.To)
+		if err != nil && len(matches) == 0 && time.Since(r.chatsAt) > 30*time.Second {
+			// A group made or joined since the last reload: reload once and look again.
+			r.saveChats(ctx, cli)
+			jid, name, matches, err = resolve(ReadChats(), m.To)
+		}
 		if err != nil {
 			_ = writeJSON(res, Result{Error: err.Error(), Matches: matches})
 			continue
@@ -663,7 +685,10 @@ func (r *Runner) sendQueued(ctx context.Context, cli *whatsmeow.Client) {
 				r.Log("whatsapp: %s failed", m.Action)
 				continue
 			}
-			key := jid.ToNonAD().String()
+			key := sentKey(cli, jid)
+			if m.Action == "file" {
+				r.markChatRead(ctx, cli, jid) // sending a file answers the chat too
+			}
 			if id != "" {
 				storeMessages(key, Record{ID: id, At: time.Now(), From: "me", FromMe: true, Text: line, ByCS: true, Tile: m.Tile})
 				watchSent(m.Tile, m.Dir, key, name, nil)
@@ -688,6 +713,7 @@ func (r *Runner) sendQueued(ctx context.Context, cli *whatsmeow.Client) {
 				r.Log("whatsapp: reaction failed")
 				continue
 			}
+			r.markChatRead(ctx, cli, jid)
 			_ = writeJSON(res, Result{OK: true, Chat: name})
 			r.Log("whatsapp: reacted %s", m.React)
 			logSent(SentEntry{At: time.Now(), Chat: jid.ToNonAD().String(), Name: name, Kind: "reaction", Text: m.React, Tile: m.Tile, Session: m.Session, Dir: m.Dir})
@@ -733,13 +759,22 @@ func (r *Runner) sendQueued(ctx context.Context, cli *whatsmeow.Client) {
 			r.Log("whatsapp: send failed")
 			continue
 		}
-		storeMessages(jid.ToNonAD().String(), Record{ID: resp.ID, At: time.Now(), From: "me", FromMe: true, Text: m.Text, ByCS: true, Tile: m.Tile})
+		r.markChatRead(ctx, cli, jid) // before storing ours: "unread" = after our last message
+		storeMessages(sentKey(cli, jid), Record{ID: resp.ID, At: time.Now(), From: "me", FromMe: true, Text: m.Text, ByCS: true, Tile: m.Tile})
 		watchSent(m.Tile, m.Dir, jid.ToNonAD().String(), name, taggedIDs)
 		kind := "message"
 		if m.ReplyID != "" {
 			kind = "reply"
 		}
 		logSent(SentEntry{At: time.Now(), Chat: jid.ToNonAD().String(), Name: name, Kind: kind, Text: m.Text, Tile: m.Tile, Session: m.Session, Dir: m.Dir})
+		if m.Tile != "" {
+			// a Claude session answered the chat: a waiting draft for it is
+			// stale (Mosam ji, 2026-12-15 21:18: the reopened tile replied,
+			// cs's own WORK draft still waited in the WhatsApp window)
+			if n := dropDraftsAnsweredByUser(sentKey(cli, jid), cli); n > 0 {
+				feed("   %s → %d waiting draft(s) dropped: session %s answered", name, n, m.Tile)
+			}
+		}
 		_ = writeJSON(res, Result{OK: true, Chat: name, Mentioned: tagged, ID: resp.ID})
 		r.Log("whatsapp: sent a message (%d chars)", len([]rune(m.Text)))
 	}
@@ -780,3 +815,47 @@ var localNote = regexp.MustCompile(` \((file: [^)]*|transcribing…|not transcri
 // quoteText is a stored line as it may go back to WhatsApp inside a quote:
 // cs's own notes (a saved photo's local path, "(transcribing…)") stay here.
 func quoteText(s string) string { return strings.TrimSpace(localNote.ReplaceAllString(s, "")) }
+
+// unreadIDs: the chat's incoming messages since our last one (at most 30),
+// by sender, the way the phone marks a chat read when you answer in it.
+func unreadIDs(recs []Record) map[string][]types.MessageID {
+	start := 0
+	for i := len(recs) - 1; i >= 0; i-- {
+		if recs[i].FromMe {
+			start = i + 1
+			break
+		}
+	}
+	if len(recs)-start > 30 {
+		start = len(recs) - 30
+	}
+	out := map[string][]types.MessageID{}
+	for _, m := range recs[start:] {
+		if !m.FromMe && m.ID != "" {
+			out[m.Sender] = append(out[m.Sender], types.MessageID(m.ID))
+		}
+	}
+	return out
+}
+
+// markChatRead: after cs answers or reacts in a chat, its messages show read
+// (blue ticks) and the chat's unread badge clears, like answering from the
+// phone (user, 2026-12-15: a 👍 on Prajakta's note left "1 unread").
+func (r *Runner) markChatRead(ctx context.Context, cli *whatsmeow.Client, jid types.JID) {
+	key := sentKey(cli, jid) // a lid chat's messages are stored under the phone key
+	for sender, ids := range unreadIDs(ReadMessages(key)) {
+		s := jid
+		if jid.Server == types.GroupServer {
+			p, err := types.ParseJID(sender)
+			if err != nil || sender == "" {
+				continue
+			}
+			s = p
+		}
+		c, cancel := context.WithTimeout(ctx, 10*time.Second)
+		if err := cli.MarkRead(c, ids, time.Now(), jid, s); err != nil {
+			r.Log("whatsapp: mark read: %v", err)
+		}
+		cancel()
+	}
+}
