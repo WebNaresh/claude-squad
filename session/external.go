@@ -408,9 +408,6 @@ const WhatsAppLiveSuffix = "-whatsapp-live"
 // tile stays as a shell.
 func EnsureWhatsAppLive(dir string, width, height int) (name string, started bool, err error) {
 	name = TermPrefix + sessionNameRe.ReplaceAllString(filepath.Base(dir), "-") + WhatsAppLiveSuffix
-	if exec.Command("tmux", "has-session", "-t", "="+name).Run() == nil {
-		return name, false, nil
-	}
 	cs, err := os.Executable()
 	if err != nil {
 		return "", false, err
@@ -420,6 +417,15 @@ func EnsureWhatsAppLive(dir string, width, height int) (name string, started boo
 		shell = "/bin/zsh"
 	}
 	script := fmt.Sprintf("%q whatsapp live -n 40; exec %q -l", cs, shell)
+	if exec.Command("tmux", "has-session", "-t", "="+name).Run() == nil {
+		// cs updated itself: a feed still running the old build misses new
+		// keys and lines (user, 2026-12-15: p/r kill switch), so it restarts
+		// in place. A feed stopped with Ctrl+C (a shell now) is left alone.
+		if liveFeedStale(name, cs) {
+			_ = exec.Command("tmux", "respawn-pane", "-k", "-t", "="+name+":", shell, "-lc", script).Run()
+		}
+		return name, false, nil
+	}
 	if out, err := exec.Command("tmux", "new-session", "-d", "-s", name, "-c", dir,
 		"-x", strconv.Itoa(width), "-y", strconv.Itoa(height), shell, "-lc", script).CombinedOutput(); err != nil {
 		return "", false, fmt.Errorf("could not open the WhatsApp live tile: %s", strings.TrimSpace(string(out)))
@@ -1042,4 +1048,56 @@ func EndEditorWait(name string) bool {
 		}
 	}
 	return ended
+}
+
+// liveFeedStale: the tile's `cs whatsapp live` started before the cs binary
+// was last built.
+func liveFeedStale(tile, cs string) bool {
+	out, err := exec.Command("tmux", "display-message", "-p", "-t", "="+tile+":", "#{pane_pid}").Output()
+	if err != nil {
+		return false
+	}
+	kids, err := exec.Command("pgrep", "-P", strings.TrimSpace(string(out)), "-f", "whatsapp live").Output()
+	if err != nil {
+		return false // no feed running: stopped by hand
+	}
+	pid := strings.Fields(string(kids))
+	if len(pid) == 0 {
+		return false
+	}
+	et, err := exec.Command("ps", "-o", "etime=", "-p", pid[0]).Output()
+	if err != nil {
+		return false
+	}
+	age, ok := parseEtime(strings.TrimSpace(string(et)))
+	st, err := os.Stat(cs)
+	if !ok || err != nil {
+		return false
+	}
+	return time.Now().Add(-age).Before(st.ModTime())
+}
+
+// parseEtime reads ps's elapsed time: [[dd-]hh:]mm:ss.
+func parseEtime(s string) (time.Duration, bool) {
+	days := 0
+	if d, rest, ok := strings.Cut(s, "-"); ok {
+		n, err := strconv.Atoi(d)
+		if err != nil {
+			return 0, false
+		}
+		days, s = n, rest
+	}
+	parts := strings.Split(s, ":")
+	if len(parts) < 2 || len(parts) > 3 {
+		return 0, false
+	}
+	secs := 0
+	for _, p := range parts {
+		n, err := strconv.Atoi(p)
+		if err != nil {
+			return 0, false
+		}
+		secs = secs*60 + n
+	}
+	return time.Duration(days)*24*time.Hour + time.Duration(secs)*time.Second, true
 }
