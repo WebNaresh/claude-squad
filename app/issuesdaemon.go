@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -85,6 +86,13 @@ func RunIssuesDaemon() error {
 	go watchOwnerDialogs(ownerStop)
 	// WhatsApp linked device (Ctrl+Space B): this process owns the one
 	// connection, so it keeps working with the TUI closed.
+	whatsapp.ReopenTile = func(dir, id, oldTile string) (string, error) {
+		issue := 0 // an issue tile (cc_<folder>_i<N>) comes back under its issue name
+		if i := strings.LastIndex(oldTile, "_i"); i > 0 {
+			issue, _ = strconv.Atoi(oldTile[i+2:])
+		}
+		return session.ResumeSession(dir, session.RealClaude(), id, issue)
+	}
 	go (&whatsapp.Runner{Log: logEvent, Claude: session.RealClaude(),
 		Projects: func() []string { return config.LoadConfig().OpenProjects }}).Run(ownerStop)
 	nextScan := time.Time{}
