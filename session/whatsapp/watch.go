@@ -266,6 +266,13 @@ func (r *Runner) onReply(cli *whatsmeow.Client, evt *events.Message, chat string
 	if forUser && answering(chat) {
 		return // cs answers it (autoreply.go); the tile is not asked to
 	}
+	if _, client := clientGroup(chat); client && answering(chat) && !isTeammate(cli, info.Sender, info.SenderAlt) &&
+		len(ci.GetMentionedJID()) == 0 && ci.GetParticipant() == "" {
+		// a client's own message in an auto client group: cs answers it too,
+		// a tile that once sent here is not asked as well (Kolte "Sir 4 PM",
+		// 2026-12-15: both the tile and cs got it)
+		return
+	}
 	tile := route(watches, quoted, []string{info.Sender.User, info.SenderAlt.User}, forUser, info.IsGroup)
 	if tile == "" {
 		return
@@ -343,7 +350,24 @@ func (r *Runner) deliverReplies(chat, tile string) {
 	if g, ok := Allowed(tile, chat); ok {
 		note += fmt.Sprintf(" AUTO-SEND IS ON for this chat until %s (the user allowed it in this tile): send your answer directly with cs whatsapp send, no question; style and length rules still apply; deleting still asks.", g.Until.Local().Format("15:04"))
 	}
-	if err := typeInto(tile, note); err != nil {
+	err := typeInto(tile, note)
+	if err != nil {
+		// The tile was closed: reopen that same conversation and hand it the
+		// reply (user, 2026-12-15 21:15: Mosam ji answered the questions
+		// cc_abhyaiska_3 asked, the tile was closed, and the answer became
+		// a draft nobody knew which session it belonged to).
+		if name, rerr := reopenFor(chat, tile); rerr == nil {
+			moveWatch(chat, tile, name)
+			if err = typeInto(name, note); err == nil {
+				feed("   %s → the session that asked (%s) was closed: reopened it as %s and gave it the reply", w.Name, tile, name)
+				r.Log("whatsapp: reply tile %s was closed, reopened as %s", tile, name)
+				tile = name
+			}
+		} else {
+			r.Log("whatsapp: reply tile %s gone, could not reopen it: %v", tile, rerr)
+		}
+	}
+	if err != nil {
 		r.Log("whatsapp: reply tile %s gone, drafting in the WhatsApp window", tile)
 		last := msgs[len(msgs)-1]
 		var texts []string
@@ -360,6 +384,61 @@ func (r *Runner) deliverReplies(chat, tile string) {
 	updateWatch(chat, tile, func(x *Watch) {
 		x.Seen = msgs[len(msgs)-1].At
 		x.Alerted = time.Now()
+	})
+}
+
+// ReopenTile reopens a closed Claude conversation in a new tile and returns
+// its tmux name (set by the cs screen: session.ResumeSession).
+var ReopenTile func(dir, sessionID, oldTile string) (string, error)
+
+// reopenWait: how long a reopened Claude gets to show its input box.
+var reopenWait = 40 * time.Second
+
+// reopenFor reopens the conversation that last wrote to chat from tile.
+func reopenFor(chat, tile string) (string, error) {
+	if ReopenTile == nil {
+		return "", fmt.Errorf("cs screen not running")
+	}
+	log := SentLog(chat)
+	for i := len(log) - 1; i >= 0; i-- {
+		e := log[i]
+		if e.Tile != tile || e.Session == "" || e.Dir == "" {
+			continue
+		}
+		if fi, err := os.Stat(e.Dir); err != nil || !fi.IsDir() {
+			return "", fmt.Errorf("its folder is gone")
+		}
+		name, err := ReopenTile(e.Dir, e.Session, tile)
+		if err != nil {
+			return "", err
+		}
+		waitReady(name, reopenWait)
+		return name, nil
+	}
+	return "", fmt.Errorf("no session id recorded for %s", tile)
+}
+
+// waitReady waits until Claude's input box shows in the tile.
+var waitReady = func(name string, max time.Duration) {
+	for end := time.Now().Add(max); time.Now().Before(end); time.Sleep(time.Second) {
+		out, _ := exec.Command("tmux", "capture-pane", "-p", "-t", "="+name+":").Output()
+		if strings.Contains(string(out), "❯") {
+			time.Sleep(time.Second)
+			return
+		}
+	}
+}
+
+// moveWatch re-keys a chat's watch from a closed tile to its reopened one.
+func moveWatch(chat, from, to string) {
+	updateWatches(func(m map[string]Watch) {
+		w, ok := m[wkey(chat, from)]
+		if !ok {
+			return
+		}
+		delete(m, wkey(chat, from))
+		w.Tile = to
+		m[wkey(chat, to)] = w
 	})
 }
 
