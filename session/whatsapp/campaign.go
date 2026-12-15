@@ -88,6 +88,12 @@ type CampLead struct {
 	// up, then paid) whenever the chat goes quiet (user, 2026-12-15).
 	Talking bool `json:"talking,omitempty"`
 	Nudges  int  `json:"nudges,omitempty"` // unanswered follow-ups since their last message
+	// LaterAt: they said "later" (scheduleLater), so the next follow-up waits
+	// for this date, whatever the quiet-chat nudge works out. It holds until
+	// they write again after LaterSet (Abhishek Jagtap, 2026-12-15: "follow
+	// up 15 Nov 2027" was saved, then the chat going quiet moved it to 17 Dec).
+	LaterAt  time.Time `json:"later_at,omitempty"`
+	LaterSet time.Time `json:"later_set,omitempty"`
 }
 
 // CampMsg is one campaign message and whether they replied to it.
@@ -786,6 +792,7 @@ type talkUpd struct {
 	key       string
 	answered  bool      // they wrote after our last follow-up
 	quietFrom time.Time // the chat's last message, either side
+	theirsAt  time.Time // their last message
 	revive    bool
 }
 
@@ -823,10 +830,13 @@ func settleCampaign() {
 		first := l.Sent[0].At
 		lastOurs := l.Sent[len(l.Sent)-1].At
 		var said, fresh []string
-		var lastAny time.Time
+		var lastAny, lastTheirs time.Time
 		for _, r := range recs {
 			if r.At.After(lastAny) {
 				lastAny = r.At
+			}
+			if !r.FromMe && r.At.After(lastTheirs) {
+				lastTheirs = r.At
 			}
 			if !r.FromMe && r.At.After(first) {
 				said = append(said, r.Text)
@@ -846,7 +856,7 @@ func settleCampaign() {
 				ups = append(ups, upd{key, "no answer", false})
 				break
 			}
-			talk = append(talk, talkUpd{key: key, answered: len(fresh) > 0, quietFrom: lastAny})
+			talk = append(talk, talkUpd{key: key, answered: len(fresh) > 0, quietFrom: lastAny, theirsAt: lastTheirs})
 		case never[key]:
 			ups = append(ups, upd{key, "unlinked", false})
 		case !l.Talking && l.Step >= campMaxSteps:
@@ -879,7 +889,12 @@ func settleCampaign() {
 					l.Sent[len(l.Sent)-1].Reply = true
 				}
 			}
-			if !t.quietFrom.IsZero() {
+			if !l.LaterAt.IsZero() && t.theirsAt.After(l.LaterSet.Add(laterGrace)) {
+				l.LaterAt, l.LaterSet = time.Time{}, time.Time{} // they wrote again: talking now
+			}
+			if l.LaterAt.After(campNow()) {
+				l.NextAt = l.LaterAt // "later" wins over the quiet-chat nudge
+			} else if !t.quietFrom.IsZero() {
 				l.NextAt = t.quietFrom.Add(time.Duration(nudgeGaps[min(l.Nudges, len(nudgeGaps)-1)]) * 24 * time.Hour)
 			}
 		}
@@ -1569,19 +1584,19 @@ const leadMeaning = "First work out what they MEAN, then answer that, like a sha
 	"Every answer that tells you how they work today is a chance: name their pain in their words and bridge it to the ONE playbook feature that solves it, concretely " +
 	"(\"group mein daalta hu\" → \"sir Abhyasika mein har student ko uske naam se seedha WhatsApp pe reminder jata hai, aapke apne number se, group ki zarurat nahi\"; " +
 	"\"register mein likhte\" → fees and renewals tracked by themselves). Never a feature the playbook doesn't list (user, 2026-12-15 21:47: \"in the chat you get their problem, and you highlight your feature\"). " +
-	"When they say \"later\" (after a year, next month, after exams, \"close this lead for now\", their current plan runs till a date): thank them warmly, never push; "+
-	"if they gave no date, ask when their current plan ends so you can message them then (\"sir aapka abhi wala plan kab khatam ho raha hai? us time main message kar dunga 🙂\"); "+
-	"add a line \"FOLLOWUP: YYYY-MM-DD\" about 15 days before the date they gave (only \"after a year\": today plus 11 months). "+
+	"When they say \"later\" (after a year, next month, after exams, \"close this lead for now\", their current plan runs till a date): thank them warmly, never push; " +
+	"if they gave no date, ask when their current plan ends so you can message them then (\"sir aapka abhi wala plan kab khatam ho raha hai? us time main message kar dunga 🙂\"); " +
+	"add a line \"FOLLOWUP: YYYY-MM-DD\" about 15 days before the date they gave (only \"after a year\": today plus 11 months). " +
 	"When they say they paid for theirs (\"1 year ka buy kiya hai\"), ask once what it cost them (\"sir aapko kitne mein pada jo aapne liya?\"), then compare with our price for their seats (user, 2026-12-15 21:43).\n" +
 	"- An answer to our question (\"126\"): take it in a few words and give one next step that fits.\n" +
 	"- A question: answer it from the playbook.\n" +
 	"- No / not interested: thank them in one line, nothing more.\n" +
-	"- Only ok / thanks / 👍 and the developer's last message asked nothing: it is never the end, move them ONE step along (user, 2026-12-15: \"it is not the end, tell him to sign up and start\"):\n"+
-	"  1. Not invited to try yet: ANSWER with the warm invite (free trial, the developer helps them set it up step by step).\n"+
-	"  2. Invited, and the account check says NOT signed up (or there is no check and nobody sent the sign-up link yet): ANSWER with the playbook's `signup:` link and one warm line, "+
-	"e.g. \"sir yeh link se 2 minute mein sign up ho jata hai: <link>. sign up karke mujhe bata dijiye, phir setup mein main step by step saath rahunga 🙂\". Never ask for payment.\n"+
-	"  3. Signed up: the next set-up step from the account check (seats, then members with fees, then fee reminders on), one step at a time.\n"+
-	"  4. Only when the same step was already sent and they just said ok again: REACT (a follow-up comes later by itself).\n"+
+	"- Only ok / thanks / 👍 and the developer's last message asked nothing: it is never the end, move them ONE step along (user, 2026-12-15: \"it is not the end, tell him to sign up and start\"):\n" +
+	"  1. Not invited to try yet: ANSWER with the warm invite (free trial, the developer helps them set it up step by step).\n" +
+	"  2. Invited, and the account check says NOT signed up (or there is no check and nobody sent the sign-up link yet): ANSWER with the playbook's `signup:` link and one warm line, " +
+	"e.g. \"sir yeh link se 2 minute mein sign up ho jata hai: <link>. sign up karke mujhe bata dijiye, phir setup mein main step by step saath rahunga 🙂\". Never ask for payment.\n" +
+	"  3. Signed up: the next set-up step from the account check (seats, then members with fees, then fee reminders on), one step at a time.\n" +
+	"  4. Only when the same step was already sent and they just said ok again: REACT (a follow-up comes later by itself).\n" +
 	"  If our last message asked something, a short reply to that instead.\n" +
 	"Never send the same closing line (\"koi bhi sawal ho...\") twice in one chat. 1-3 short lines.\n" +
 	// user, 2026-12-15 (Abhishek Jagtap): "ek hi branch hai to badiya, 14 din
@@ -1614,6 +1629,10 @@ func withOwnerStatus(l *CampLead) (*CampLead, bool, error) {
 // nor forgets them (user, 2026-12-15 22:42: Abhishek Jagtap "we will use
 // your software after one year, close this lead for now"). It returns the
 // date it saved, or "" when the chat is no campaign lead.
+// laterGrace: lines they send right after saying "later" ("so u can close
+// this lead for now") belong to the same answer, not a new conversation.
+const laterGrace = 15 * time.Minute
+
 func scheduleLater(key string, at time.Time, why string) string {
 	if at.Before(campNow()) || at.After(campNow().AddDate(2, 0, 0)) {
 		return ""
@@ -1625,6 +1644,7 @@ func scheduleLater(key string, at time.Time, why string) string {
 			return
 		}
 		l.NextAt, l.Talking, l.Nudges = at, true, 0
+		l.LaterAt, l.LaterSet = at, campNow()
 		if l.Stopped != "paid" {
 			l.Stopped = ""
 		}
