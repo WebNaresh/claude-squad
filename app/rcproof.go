@@ -4,6 +4,7 @@ import (
 	"claude-squad/session"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -29,22 +30,28 @@ func rcProofAsk(lines []string, i int) bool {
 		return false
 	}
 	// Only a step under "⚠ Your action:": a reply that explains or quotes
-	// the ask (this feature's own chat) must not set it off.
-	if !numberedStep(strings.ToLower(strings.TrimSpace(lines[i]))) {
-		return false
-	}
-	head := false
-	for k := i - 1; k >= 0 && k >= i-30; k-- {
-		if strings.Contains(lines[k], "Your action:") {
-			head = true
-			break
+	// the ask (this feature's own chat) must not set it off. The ask may
+	// also sit unnumbered on the heading line itself: #3782 (2026-12-14
+	// 21:37) wrote "⚠ Your action: if you're reading this away from the
+	// Mac, type /rc in this tile, then say "send proof" again." and cs
+	// typed nothing.
+	if !strings.HasPrefix(strings.TrimLeft(strings.TrimSpace(lines[i]), "⚠ *"), "Your action:") {
+		if !numberedStep(strings.ToLower(strings.TrimSpace(lines[i]))) {
+			return false
 		}
-		if t := strings.TrimSpace(lines[k]); strings.HasPrefix(t, "❯") || isStep(t) {
-			break
+		head := false
+		for k := i - 1; k >= 0 && k >= i-30; k-- {
+			if strings.Contains(lines[k], "Your action:") {
+				head = true
+				break
+			}
+			if t := strings.TrimSpace(lines[k]); strings.HasPrefix(t, "❯") || isStep(t) {
+				break
+			}
 		}
-	}
-	if !head {
-		return false
+		if !head {
+			return false
+		}
 	}
 	// "/rc" can wrap onto the step's next line: a 59-column tile showed
 	// "2. To show the inline before/after pictures here, type" / "/rc in
@@ -57,7 +64,7 @@ func rcProofAsk(lines []string, i int) bool {
 			break
 		}
 		for _, f := range strings.Fields(t) {
-			if strings.Trim(f, "`\"'.,:;()") == "/rc" {
+			if w := strings.Trim(f, "`\"'.,:;()"); w == "/rc" || w == "/remote-control" {
 				return true
 			}
 		}
@@ -231,10 +238,16 @@ func rcMenuOpen(screen string) bool {
 // listed its proof shots as bare paths, in idle tiles.
 func sendProofAfterRC(sessions []*session.ExternalSession, done map[string]bool, now time.Time) {
 	for _, e := range sessions {
-		if e.Kind != session.KindTmux || e.Live == "" || e.Status == "busy" {
+		if e.Kind != session.KindTmux || e.Live == "" {
 			continue
 		}
 		screen := session.PaneScreen(e.Live)
+		// Claude reports a tile "busy" while a background shell runs, even
+		// after the turn ended: #3781 (2026-12-14 21:54) showed "done 9:54 PM
+		// · 1 shell still running" and its /rc ask sat unanswered.
+		if e.Status == "busy" && !turnEnded(screen) {
+			continue
+		}
 		if rcMenuOpen(screen) {
 			// Only a menu cs opened (cs typed /remote-control in the last 10
 			// minutes, any path): one the user opened is theirs to answer.
@@ -292,4 +305,42 @@ func sendProofAfterRC(sessions []*session.ExternalSession, done map[string]bool,
 			logEvent("daemon: %s: reply asks for /rc and \"send proof\", typed /remote-control", e.Name)
 		}
 	}
+}
+
+// turnDoneRe matches Claude's end-of-turn line: "✻ Crunched for 17m 51s ·
+// done 9:54 PM".
+var turnDoneRe = regexp.MustCompile(`\bdone \d{1,2}:\d{2}`)
+
+// turnEnded reports whether the tile's last turn is over even though Claude
+// says busy (a background shell still runs): the end-of-turn line sits just
+// above the input box, and no spinner ("esc to interrupt") is on screen.
+func turnEnded(screen string) bool {
+	lines := strings.Split(screen, "\n")
+	inputBox := -1
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.HasPrefix(strings.TrimSpace(lines[i]), "❯") {
+			inputBox = i
+			break
+		}
+	}
+	if inputBox < 0 {
+		return false
+	}
+	for i := max(0, len(lines)-20); i < len(lines); i++ {
+		if strings.Contains(lines[i], "esc to interrupt") {
+			return false
+		}
+	}
+	seen := 0
+	for i := inputBox - 1; i >= 0 && seen < 3; i-- {
+		t := strings.TrimSpace(lines[i])
+		if t == "" || strings.HasPrefix(t, "─") {
+			continue
+		}
+		if turnDoneRe.MatchString(t) {
+			return true
+		}
+		seen++
+	}
+	return false
 }
