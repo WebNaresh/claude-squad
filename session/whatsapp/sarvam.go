@@ -119,3 +119,71 @@ func sarvamPart(ctx context.Context, file, key string) (string, error) {
 	}
 	return strings.TrimSpace(out.Transcript), nil
 }
+
+// SarvamKeyPath: where `cs sarvam <key>` saves the key (never in a repo).
+func SarvamKeyPath() string { return filepath.Join(Dir(), "sarvam-key") }
+
+// SarvamKeySet says whether a key is set, and from where.
+func SarvamKeySet() (bool, string) {
+	if strings.TrimSpace(os.Getenv("SARVAM_API_KEY")) != "" {
+		return true, "SARVAM_API_KEY"
+	}
+	if sarvamKey() != "" {
+		return true, SarvamKeyPath()
+	}
+	return false, ""
+}
+
+// SaveSarvamKey checks the key with Sarvam (one second of silence: no
+// speech, so nothing worth billing), then saves it readable only by you.
+// A key Sarvam refuses is never saved.
+func SaveSarvamKey(ctx context.Context, key string) error {
+	key = strings.TrimSpace(key)
+	if key == "" || strings.ContainsAny(key, " \n\t") {
+		return fmt.Errorf("that doesn't look like a key: copy it from dashboard.sarvam.ai → API keys")
+	}
+	if err := checkSarvamKey(ctx, key); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(Dir(), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(SarvamKeyPath(), []byte(key), 0o600)
+}
+
+var checkSarvamKey = func(ctx context.Context, key string) error {
+	f, err := os.CreateTemp("", "cs-sarvam-check-*.wav")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	f.Write(silentWav(16000))
+	f.Close()
+	_, err = sarvamPart(ctx, f.Name(), key)
+	if err != nil && (strings.Contains(err.Error(), "sarvam 401") || strings.Contains(err.Error(), "sarvam 403")) {
+		return fmt.Errorf("Sarvam refused this key: check you copied all of it (dashboard.sarvam.ai → API keys)")
+	}
+	if err != nil && !strings.Contains(err.Error(), "sarvam 4") {
+		return fmt.Errorf("could not reach Sarvam to check the key: %v", err)
+	}
+	return nil // accepted (a 400 for silence still means the key works)
+}
+
+// silentWav: one second of 16 kHz mono 16-bit silence.
+func silentWav(samples int) []byte {
+	data := samples * 2
+	b := make([]byte, 44+data)
+	copy(b, "RIFF")
+	le32(b[4:], uint32(36+data))
+	copy(b[8:], "WAVEfmt ")
+	le32(b[16:], 16)
+	b[20], b[22] = 1, 1 // PCM, mono
+	le32(b[24:], 16000)
+	le32(b[28:], 32000)
+	b[32], b[34] = 2, 16
+	copy(b[36:], "data")
+	le32(b[40:], uint32(data))
+	return b
+}
+
+func le32(b []byte, v uint32) { b[0], b[1], b[2], b[3] = byte(v), byte(v>>8), byte(v>>16), byte(v>>24) }
