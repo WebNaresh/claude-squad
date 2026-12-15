@@ -194,3 +194,52 @@ func TestTurnEnded(t *testing.T) {
 		}
 	}
 }
+
+// #3823 (2026-12-15 15:10): the reply asked for /rc and, in the next step,
+// to say continue when the usage resets. The turn ended on "Waiting for 2
+// background agents to finish", so Claude said busy and cs typed nothing.
+const waitingAgents3823 = "  ⚠ Your action:\n  1. Type /rc in this tile, then say \"send proof\", so the\n     pictures come through as cards.\n  2. When your usage resets, say \"continue\". I'll fix the blank\n     sections first, then finish the pages.\n  3. Keep your Mac, the dev server and this session running, or\n     the preview link stops working.\n\n✻ Waiting for 2 background agents to finish\n\n────────────────── 🟢 redesign-public-homepage-with-video-#3823 ─\n❯ \n─────────────────────────────────────────────────────────────────\n  ⏵⏵ auto mode on · 17 background tasks · ↓ to manage\n"
+
+func TestWaitingForAgentsEndsTurn(t *testing.T) {
+	if !turnEnded(waitingAgents3823) {
+		t.Error("turn waiting on background agents should count as ended")
+	}
+	if got := rcProofStep(waitingAgents3823); got != "rc" {
+		t.Errorf("step %q, want rc", got)
+	}
+	if continueAsk(waitingAgents3823) == "" {
+		t.Error("continue ask not seen")
+	}
+	on := strings.Replace(waitingAgents3823, "✻ Waiting", "❯ /remote-control\n  ⎿  /remote-control is active\n\n✻ Waiting", 1)
+	if got := rcProofStep(on); got != "proof" {
+		t.Errorf("after /rc: step %q, want proof", got)
+	}
+	if got := proofMessage(on); got != "send proof, then continue" {
+		t.Errorf("proof message %q", got)
+	}
+}
+
+func TestContinueAsk(t *testing.T) {
+	head := "⏺ Done.\n\n  ⚠ Your action:\n"
+	box := "\n───\n❯ \n───\n"
+	cases := []struct {
+		name, screen string
+		want         bool
+	}{
+		{"numbered", head + "  1. When your usage resets, say \"continue\".\n" + box, true},
+		{"wrapped", head + "  1. Wait for the limit to reset, then say\n     \"continue\" here.\n" + box, true},
+		{"no reset", head + "  1. Say \"continue\" to go on.\n" + box, false},
+		{"not under heading", "⏺ When your usage resets, say \"continue\".\n" + box, false},
+		{"answered", head + "  1. When your usage resets, say \"continue\".\n\n❯ continue\n\n⏺ On it.\n" + box, false},
+		{"after a command", head + "  1. When your usage resets, say \"continue\".\n\n❯ /remote-control\n  ⎿  active\n" + box, true},
+		{"older reply", head + "  1. When your usage resets, say \"continue\".\n\n❯ hi\n\n⏺ Hello.\n" + box, false},
+	}
+	for _, c := range cases {
+		if got := continueAsk(c.screen) != ""; got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+	if proofMessage(head+"  1. Type /rc, then say \"send proof\".\n"+box) != "send proof" {
+		t.Error("plain proof ask must stay \"send proof\"")
+	}
+}
