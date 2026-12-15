@@ -331,6 +331,7 @@ func findLink(links []Link, info types.MessageInfo, key string) (Link, bool) {
 // onMessage collects a qualifying incoming message; once the chat is quiet
 // for autoQuiet the batch becomes one draft (or auto-reply, autoreply.go).
 func (r *Runner) onMessage(cli *whatsmeow.Client, evt *events.Message) {
+	r.signupAlert(evt) // a "new library just registered" alert: welcome the owner (campaign.go)
 	r.handleIncoming(cli, evt, incomingText(evt.Message))
 }
 
@@ -775,7 +776,10 @@ func writeReply(claude string, d Draft) (string, error) {
 		"DRAFT = needs a reply but anything else: unsure, money, payment, plan, refund, a complaint, their own account data, anything the playbook doesn't cover.\n"+
 		"WORK = they ask the developer to change, fix or set up something for them (a layout change, a bug, a feature).\n"+
 		"CALL = the last option only (see the call rule): they need a call with the developer; Go books it for the developer.\n"+
-		"NONE = nothing to answer (ok, thanks, an emoji, or the developer already answered).\n"+
+		"REACT = no words needed, a 👍 says it was seen: a note, update or instruction for the developer (\"in the meeting please explain X\", \"done\", \"payment sent\"), \"ok\", \"thanks\", \"noted\". No REPLY line. "+
+		"Never REACT to an answer to a question the developer or cs asked them (\"kitni seats?\" → \"126\"): that answer moves the talk on, so reply to it.\n"+
+		"NONE = nothing to answer at all (an emoji, a message not for the developer, or the developer already answered or reacted).\n"+
+		teammateRule(key)+campaignReplyRule(key)+
 		"A greeting alone (hi, hello, sir, namaskar) that nobody answered yet is ANSWER: a short \"haan sir, bola\" in their language, so they go on to ask.\n"+
 		"A vague message (\"I want to know more\", \"help\", \"ek problem ahe\") is ANSWER too: reply only with one short question asking what exactly they need. "+
 		"A reply that states no fact (it only asks back, greets or says you'll check) is always ANSWER; DRAFT is for replies that would state something you are not sure of, or touch money, a complaint or their own data.\n"+
@@ -796,4 +800,15 @@ func writeReply(claude string, d Draft) (string, error) {
 		return "", claudeErr(err, out)
 	}
 	return strings.TrimSpace(string(out)), nil
+}
+
+// teammateRule: a one-to-one chat with a teammate (a member of a team group,
+// team.go) is not a customer: never "check karke batata hun sir" to them
+// (user, 2026-12-15, Prajakta).
+func teammateRule(key string) string {
+	if strings.HasSuffix(key, "@g.us") || !teamSender(key) {
+		return ""
+	}
+	return "This person is the developer's teammate, not a customer. A note, instruction or update for the developer is REACT; " +
+		"a question about the work is ANSWER from the work status above when you know it, else DRAFT. Never reply to a teammate as to a customer.\n"
 }
