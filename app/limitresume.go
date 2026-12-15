@@ -353,7 +353,7 @@ func resumeAfterLimit(sessions []*session.ExternalSession, done map[string]bool,
 			delete(rcTries, e.Name) // handled: the next /login starts with fresh tries
 		}
 		if rcOff {
-			if e.Status == "busy" || !promptEmpty(e.Live) {
+			if (e.Status == "busy" && !turnEnded(session.PaneScreen(e.Live))) || !promptEmpty(e.Live) {
 				continue
 			}
 			if !rcDue(e.Name, now) {
@@ -616,7 +616,11 @@ func ReloadTilesAfterChrome(result string) int {
 	}
 	n := 0
 	for _, e := range list {
-		if e.Kind != session.KindTmux || e.Status == "busy" || e.Status == "waiting" || e.Live == "" || !promptEmpty(e.Live) {
+		if e.Kind != session.KindTmux || e.Status == "waiting" || e.Live == "" || !promptEmpty(e.Live) {
+			continue
+		}
+		// A background shell keeps a finished tile "busy" (#3781).
+		if e.Status == "busy" && !turnEnded(session.PaneScreen(e.Live)) {
 			continue
 		}
 		_ = session.PressKeys(e.Live, "/reload-plugins")
