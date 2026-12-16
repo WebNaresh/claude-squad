@@ -11,8 +11,8 @@ func leadSetup(t *testing.T) (string, *time.Time, *[]leadPush) {
 	project, _, now := campSetup(t)
 	pb := filepath.Join(project, SupportDoc)
 	b, _ := os.ReadFile(pb)
-	_ = os.WriteFile(pb, append(b, []byte("\nowner-status: https://admin.test/api/owner-status\nlead-status: https://admin.test/api/lead-status\n")...), 0o600)
-	_ = writeJSON(filepath.Join(Dir(), "owner-status.json"), map[string]string{"https://admin.test/api/owner-status": "k"})
+	_ = os.WriteFile(pb, append(b, []byte("\nowner-status: https://admin.test/api/mcp/owner-status\nlead-status: https://admin.test/api/mcp/lead-status\n")...), 0o600)
+	_ = writeJSON(filepath.Join(Dir(), "owner-status.json"), map[string]string{"https://admin.test/api/mcp/owner-status": "k"})
 	var got []leadPush
 	oldSet, oldRun := leadStatusSet, leadPushRun
 	leadStatusSet = func(p leadPush) error { got = append(got, p); return nil }
@@ -114,5 +114,25 @@ func TestHotFirst(t *testing.T) {
 	}
 	if leadHot(&CampLead{Pushed: "interested:2026-12-01"}, *now) {
 		t.Error("a 2-week-old price ask is not hot")
+	}
+}
+
+// The owner-status key goes only to an https lead-status route in the same
+// admin folder.
+func TestLeadStatusRouteScope(t *testing.T) {
+	project, _, _ := campSetup(t)
+	_ = writeJSON(filepath.Join(Dir(), "owner-status.json"), map[string]string{"https://admin.test/api/mcp/owner-status": "k"})
+	pb := filepath.Join(project, SupportDoc)
+	base, _ := os.ReadFile(pb)
+	for route, want := range map[string]string{
+		"https://admin.test/api/mcp/lead-status": "k",
+		"http://admin.test/api/mcp/lead-status":  "",
+		"https://admin.test/other/lead-status":   "",
+		"https://evil.test/api/mcp/lead-status":  "",
+	} {
+		_ = os.WriteFile(pb, append(append([]byte{}, base...), []byte("\nlead-status: "+route+"\n")...), 0o600)
+		if _, k := leadStatusRoute(project); k != want {
+			t.Errorf("%s: key %q, want %q", route, k, want)
+		}
 	}
 }
