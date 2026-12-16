@@ -298,3 +298,51 @@ func TestDialogNotAnsweredTwiceWhileRedrawing(t *testing.T) {
 		t.Fatal("never answered a question that really came back")
 	}
 }
+
+// A narrow tile wraps the options (#3831, 2026-12-16): cs joins the pieces
+// and still picks "Copy to … and continue".
+func TestOwnerDialogWrapped(t *testing.T) {
+	screen := strings.Join([]string{
+		"────────────────────────────────",
+		"This session belongs to another account",
+		"",
+		"Started as    official@navibyte.in",
+		"Logged in as  support@practicestacks.in",
+		"",
+		"❯ Exit Claude Code",
+		"  Change login",
+		"  Copy to support@practicestacks.in and",
+		"  continue",
+		"  Continue, and don't ask again for",
+		"  official@navibyte.in →",
+		"  support@practicestacks.in",
+		"",
+		"enter to confirm · n to exit",
+		"🟢 test-deepsink-captcha-extension-cost-#3831",
+	}, "\n")
+	keys, choice := ownerDialogKeys(screen)
+	if choice != "Copy to support@practicestacks.in and continue" {
+		t.Fatalf("choice %q", choice)
+	}
+	if strings.Join(keys, " ") != "Down Down Enter" {
+		t.Errorf("keys %v", keys)
+	}
+}
+
+// The copy question's address wraps in a narrow tile too.
+func TestCopyDialogWrapped(t *testing.T) {
+	screen := strings.Join([]string{
+		"Copy this session to",
+		"support@practicestacks.in?",
+		"Continuing this conversation copies its",
+		"history, a new copy under this account.",
+		"❯ Cancel",
+		"  Continue",
+		"",
+		"enter to confirm · n to exit",
+	}, "\n")
+	keys, choice := ownerDialogKeys(screen)
+	if choice != "Continue" || strings.Join(keys, " ") != "Down Enter" {
+		t.Fatalf("choice %q keys %v", choice, keys)
+	}
+}
