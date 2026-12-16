@@ -89,6 +89,7 @@ func TestAutoOtherTabGetsBadgeNotPicker(t *testing.T) {
 	m, project := autoHome(t, 4, 0, 5)
 	other := t.TempDir()
 	m.projectTabs.SetProjects([]string{other, project}, other) // looking at another tab
+	m.projectTabs.SetWidth(300)                                // room for both temp-folder tabs (a narrow row puts one behind "1 ›")
 	m.stepAuto()
 	if m.issuePicker != nil {
 		t.Fatal("picker opened for a tab you're not on")
