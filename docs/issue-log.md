@@ -955,3 +955,9 @@ Entry format: what the user saw → cause → fix → guard (test or log line) �
 - **Seen:** Abhishek Jagtap said "we will use ur software after one year, close this lead for now". cs noted "follow up 15 Nov 2027", but `next_at` said 17 Dec 2026, and the Abhyasika admin had no row for him.
 - **Cause:** `settleCampaign` recomputed `NextAt` from the chat's last message (the quiet-chat nudge) on every tick, after `scheduleLater` had set the date. Nothing wrote lead statuses to the admin yet (route had just shipped).
 - **Fix:** `LaterAt`/`LaterSet` keep the later date until they write again more than 15 min after it (`laterGrace`). `leadstatus.go` writes talking / interested+hot / later / not_interested to the admin's `lead-status` route and reads it before each follow-up (hand edits win). His row was set by hand: later, 15 Nov 2027.
+
+## Account question not answered in a narrow tile (2026-12-16, #3831)
+
+- **Seen:** "This session belongs to another account" stayed open in a small grid tile; activity.log: "Claude's account question is open but cs can't read it".
+- **Cause:** the tile wrapped the options ("Copy to support@… and" / "continue"), so `ownerDialogKeys` saw each piece as its own option and never found "Copy to … and continue".
+- **Fix:** a line starting lowercase is joined to the option above (options start with a capital). Test `TestOwnerDialogWrapped`. Answered live at 09:45:52 after the rebuild.
