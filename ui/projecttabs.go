@@ -48,6 +48,10 @@ type ProjectTabs struct {
 	// moreSpan is the "⋯ N more" chip's [start, end) column; empty when no
 	// tab is hidden.
 	moreSpan [2]int
+	// leftSpan / rightSpan are the "‹ N" and "N ›" chips for tabs scrolled
+	// off the row; leftTab / rightTab the nearest hidden tab each opens.
+	leftSpan, rightSpan [2]int
+	leftTab, rightTab   int
 }
 
 func NewProjectTabs() *ProjectTabs {
@@ -164,6 +168,22 @@ const HitAddProject = -2
 // HitMore is returned by HitTest for a click on the "⋯ N more" chip.
 const HitMore = -3
 
+// HitLeft / HitRight: a click on "‹ N" or "N ›", the tabs scrolled off the
+// row (user, 2026-12-16: "I am not able to view the left project").
+const (
+	HitLeft  = -4
+	HitRight = -5
+)
+
+// ScrollTab is the tab a click on "‹ N" (HitLeft) or "N ›" (HitRight) opens:
+// the nearest one off the row, so each click moves one tab further.
+func (t *ProjectTabs) ScrollTab(hit int) int {
+	if hit == HitLeft {
+		return t.leftTab
+	}
+	return t.rightTab
+}
+
 // Select makes tab i active and returns its project.
 func (t *ProjectTabs) Select(i int) string {
 	if i >= 0 && i < len(t.projects) {
@@ -183,6 +203,12 @@ func (t *ProjectTabs) HitTest(x int) int {
 	}
 	if x >= t.moreSpan[0] && x < t.moreSpan[1] {
 		return HitMore
+	}
+	if x >= t.leftSpan[0] && x < t.leftSpan[1] {
+		return HitLeft
+	}
+	if x >= t.rightSpan[0] && x < t.rightSpan[1] {
+		return HitRight
 	}
 	for i, sp := range t.spans {
 		if x >= sp[0] && x < sp[1] {
@@ -238,24 +264,42 @@ func (t *ProjectTabs) String() string {
 		more = projectTabAddStyle.Render(fmt.Sprintf("⋯ %d more", n))
 	}
 
-	// Keep the active tab on screen when the row is too wide by dropping tabs
-	// from the left.
+	// Keep the active tab on screen when the row is too wide: drop tabs from
+	// the left, then from the right, and say how many with a chip that opens
+	// the next one ("‹ 2" … "3 ›").
 	sep := projectTabSepStyle.Render("│")
 	reserved := lipgloss.Width(addButton) + runewidth.StringWidth(hint) + lipgloss.Width(more)
-	start := 0
-	for start < activeAt && rowWidth(labels[start:], sep)+2 > t.width-reserved {
+	const chipW = 6 // "‹ 12 " / " 12 ›"
+	start, end := 0, len(labels)
+	fits := func() bool {
+		w := rowWidth(labels[start:end], sep)
+		if start > 0 {
+			w += chipW
+		}
+		if end < len(labels) {
+			w += chipW
+		}
+		return w <= t.width-reserved
+	}
+	for start < activeAt && !fits() {
 		start++
+	}
+	for end > activeAt+1 && !fits() {
+		end--
 	}
 
 	// Build the row and remember where each tab sits for mouse clicks.
 	t.spans = make([][2]int, len(t.projects))
+	t.leftSpan, t.rightSpan = [2]int{}, [2]int{}
 	var row strings.Builder
 	col := 0
 	if start > 0 {
-		row.WriteString(projectTabSepStyle.Render("‹ "))
-		col += 2
+		chip := projectTabAddStyle.Render(fmt.Sprintf("‹ %d", start))
+		t.leftSpan, t.leftTab = [2]int{col, col + lipgloss.Width(chip)}, shown[start-1]
+		row.WriteString(chip)
+		col += lipgloss.Width(chip)
 	}
-	for i := start; i < len(labels); i++ {
+	for i := start; i < end; i++ {
 		if i > start {
 			row.WriteString(sep)
 			col += lipgloss.Width(sep)
@@ -264,6 +308,12 @@ func (t *ProjectTabs) String() string {
 		t.spans[shown[i]] = [2]int{col, col + w}
 		row.WriteString(labels[i])
 		col += w
+	}
+	if end < len(labels) {
+		chip := projectTabAddStyle.Render(fmt.Sprintf("%d ›", len(labels)-end))
+		t.rightSpan, t.rightTab = [2]int{col, col + lipgloss.Width(chip)}, shown[end]
+		row.WriteString(chip)
+		col += lipgloss.Width(chip)
 	}
 	t.moreSpan = [2]int{}
 	if more != "" {
