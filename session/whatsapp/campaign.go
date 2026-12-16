@@ -430,7 +430,7 @@ func dropTeammates(team map[string]bool) {
 func ResumeCampaign(key string) bool {
 	ok := false
 	_ = changeCamp(func(s *campState) {
-		if l := s.Leads[key]; l != nil && l.Step < campMaxSteps && !campTeam()[strings.Split(key, "@")[0]] {
+		if l := s.Leads[key]; l != nil && l.Step < l.maxSteps() && !campTeam()[strings.Split(key, "@")[0]] {
 			l.Stopped, l.Sending, l.NextAt, ok = "", false, campNow(), true
 		}
 	})
@@ -453,6 +453,56 @@ func campInHours(t time.Time) bool {
 }
 
 // campNextAt: days after step n was sent, at a random time inside hours.
+// A new sign-up converts far more easily than an old lead (user,
+// 2026-12-16: "take more follow-up of the newly signed up user"): through
+// the 14-day free trial they hear from us on days 1, 2, 4, 7, 10 and 13
+// after the welcome, ahead of old leads and outside the daily caps
+// (pickSignup), and a quiet chat is nudged every 1-3 days.
+const (
+	signupMaxSteps  = 7 // welcome + 6 through the trial
+	signupMaxNudges = 6
+)
+
+var (
+	signupGaps      = []int{1, 1, 2, 3, 3, 3} // days after message n (1 = the welcome)
+	signupNudgeGaps = []int{1, 2, 3, 3, 3, 3}
+)
+
+func (l *CampLead) signup() bool { return l.Source == "signup" }
+
+func (l *CampLead) maxSteps() int {
+	if l.signup() {
+		return signupMaxSteps
+	}
+	return campMaxSteps
+}
+
+func (l *CampLead) maxNudges() int {
+	if l.signup() {
+		return signupMaxNudges
+	}
+	return campMaxNudges
+}
+
+// nudgeGap: days to wait after the n-th unanswered follow-up.
+func (l *CampLead) nudgeGap(n int) time.Duration {
+	g := nudgeGaps
+	if l.signup() {
+		g = signupNudgeGaps
+	}
+	return time.Duration(g[min(n, len(g)-1)]) * 24 * time.Hour
+}
+
+// nextAt: when message step+1 goes, step messages sent.
+func (l *CampLead) nextAt(now time.Time, step int) time.Time {
+	if !l.signup() {
+		return campNextAt(now, step)
+	}
+	d := now.In(ist).AddDate(0, 0, signupGaps[min(max(step, 1)-1, len(signupGaps)-1)])
+	m := campStartMin + campRand.Intn(campEndMin-campStartMin-30)
+	return time.Date(d.Year(), d.Month(), d.Day(), m/60, m%60, campRand.Intn(60), 0, ist)
+}
+
 func campNextAt(now time.Time, step int) time.Time {
 	g := campGaps[min(step-1, len(campGaps)-1)]
 	days := g[0] + campRand.Intn(g[1]-g[0]+1)
@@ -499,7 +549,7 @@ var campaignWrite = func(claude, project string, l *CampLead, examples string) (
 	}
 	step := min(l.Step, len(goals)-1)
 	if l.Talking {
-		goals = append(goals, "A follow-up in a conversation that went quiet (follow-up "+fmt.Sprint(l.Nudges+1)+" of "+fmt.Sprint(campMaxNudges)+"). "+
+		goals = append(goals, "A follow-up in a conversation that went quiet (follow-up "+fmt.Sprint(l.Nudges+1)+" of "+fmt.Sprint(l.maxNudges())+"). "+
 			"Read the chat and pick up exactly where it left off. "+leadMeaning+"If how-we-know-them has \"right now in the app\", that is the truth about their set-up: never ask about a step it shows done (seats set up: ask about adding members; members added: fee reminders; all done: payment before the trial ends). "+"The goal, one step at a time: first get the library set up and in use "+
 			"(seat layout, then the first students added with their fees, then fee reminders on WhatsApp), then, once it is in use or the trial is ending, "+
 			"guide them to pay (only the way and prices the playbook gives). Ask whether the last step you suggested is done, or offer the next one; "+
@@ -863,14 +913,14 @@ func settleCampaign() {
 			ups = append(ups, upd{key, "stop asked", true})
 		case len(said) > 0 || l.Talking:
 			// a conversation: follow up once it has been quiet long enough
-			if l.Talking && len(fresh) == 0 && l.Nudges >= campMaxNudges {
+			if l.Talking && len(fresh) == 0 && l.Nudges >= l.maxNudges() {
 				ups = append(ups, upd{key, "no answer", false})
 				break
 			}
 			talk = append(talk, talkUpd{key: key, answered: len(fresh) > 0, quietFrom: lastAny, theirsAt: lastTheirs, hot: hotRe.MatchString(strings.Join(fresh, " "))})
 		case never[key]:
 			ups = append(ups, upd{key, "unlinked", false})
-		case !l.Talking && l.Step >= campMaxSteps:
+		case !l.Talking && l.Step >= l.maxSteps():
 			ups = append(ups, upd{key, "done", false})
 		}
 	}
@@ -913,7 +963,7 @@ func settleCampaign() {
 			if l.LaterAt.After(campNow()) {
 				l.NextAt = l.LaterAt // "later" wins over the quiet-chat nudge
 			} else if !t.quietFrom.IsZero() {
-				l.NextAt = t.quietFrom.Add(time.Duration(nudgeGaps[min(l.Nudges, len(nudgeGaps)-1)]) * 24 * time.Hour)
+				l.NextAt = t.quietFrom.Add(l.nudgeGap(l.Nudges))
 			}
 		}
 		for _, u := range ups {
@@ -935,7 +985,7 @@ func settleCampaign() {
 			if l := s.Leads[k]; l != nil {
 				// a crash mid-send: count it as sent rather than risk a double
 				l.Sending, l.Step = false, l.Step+1
-				l.NextAt = campNextAt(campNow(), max(l.Step, 1))
+				l.NextAt = l.nextAt(campNow(), max(l.Step, 1))
 			}
 		}
 	})
@@ -983,10 +1033,10 @@ func (r *Runner) sendCampaign(l *CampLead, text string, now time.Time) {
 		}
 		x.Step++
 		x.Sent = append(x.Sent, CampMsg{Step: x.Step, At: now, Text: text})
-		x.NextAt = campNextAt(now, x.Step)
+		x.NextAt = x.nextAt(now, x.Step)
 		if x.Talking {
 			x.Nudges++
-			x.NextAt = now.Add(time.Duration(nudgeGaps[min(x.Nudges, len(nudgeGaps)-1)]) * 24 * time.Hour)
+			x.NextAt = now.Add(x.nudgeGap(x.Nudges))
 		}
 		first := 0
 		if x.Step == 1 {
@@ -998,8 +1048,8 @@ func (r *Runner) sendCampaign(l *CampLead, text string, now time.Time) {
 		feed("📣 campaign: sending to %s failed (%v), tries again later", l.Name, err)
 		return
 	}
-	feed("📣 campaign → %s (message %d of %d): %s", l.Name, l.Step+1, campMaxSteps, text)
-	appendContactLog(l.Key, fmt.Sprintf("campaign lead (%s). Sent message %d of %d: %s", l.Note, l.Step+1, campMaxSteps, text))
+	feed("📣 campaign → %s (message %d of %d): %s", l.Name, l.Step+1, l.maxSteps(), text)
+	appendContactLog(l.Key, fmt.Sprintf("campaign lead (%s). Sent message %d of %d: %s", l.Note, l.Step+1, l.maxSteps(), text))
 }
 
 // ---- for the CLI ----
@@ -1079,7 +1129,7 @@ func PreviewCampaign(claude string, projects []string, n int, only ...string) ([
 			return out, err
 		}
 		send, text, why := parseCamp(res)
-		line := fmt.Sprintf("%s (%s, message %d of %d)\n  ", l.Name, l.Note, l.Step+1, campMaxSteps)
+		line := fmt.Sprintf("%s (%s, message %d of %d)\n  ", l.Name, l.Note, l.Step+1, l.maxSteps())
 		switch {
 		case !send:
 			line += "SKIP: " + why
@@ -1101,10 +1151,20 @@ func PreviewCampaign(claude string, projects []string, n int, only ...string) ([
 // and the pacing gap (one person who just signed up, not a broadcast), but
 // not working hours, a chat you are typing in, or a chat set off.
 func pickSignup(s campState, now time.Time) (*CampLead, string) {
+	busy := map[string]bool{}
+	for _, d := range ReadDrafts() {
+		if d.State == "ready" || d.State == "writing" {
+			busy[d.JID], busy[d.Key] = true, true
+		}
+	}
 	var due []*CampLead
 	for _, l := range s.Leads {
-		if l.Source != "signup" || l.Step != 0 || l.Stopped != "" || l.Sending || now.Before(l.NextAt) || chatHeld(l.Key) {
+		// every sign-up message, not only the welcome: they convert best
+		if l.Source != "signup" || l.Stopped != "" || l.Sending || now.Before(l.NextAt) || chatHeld(l.Key) || busy[l.Key] {
 			continue
+		}
+		if l.Step > 0 && now.Sub(l.Sent[len(l.Sent)-1].At) < 20*time.Hour {
+			continue // never two a day
 		}
 		if recs := ReadMessages(l.Key); len(recs) > 0 {
 			if last := recs[len(recs)-1]; last.FromMe && now.Sub(last.At) < campYouTyped {
@@ -1116,7 +1176,12 @@ func pickSignup(s campState, now time.Time) (*CampLead, string) {
 	if len(due) == 0 {
 		return nil, ""
 	}
-	sort.Slice(due, func(i, j int) bool { return due[i].Added.Before(due[j].Added) })
+	sort.Slice(due, func(i, j int) bool {
+		if (due[i].Step == 0) != (due[j].Step == 0) {
+			return due[i].Step == 0 // a welcome first
+		}
+		return due[i].Added.After(due[j].Added) // then the newest sign-up
+	})
 	return due[0], ""
 }
 
