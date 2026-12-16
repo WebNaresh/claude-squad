@@ -182,7 +182,7 @@ func TestTalkingFollowUps(t *testing.T) {
 	}
 	k := "919800000099@s.whatsapp.net"
 	_ = changeCamp(func(s *campState) {
-		s.Leads[k] = &CampLead{Key: k, Name: "Sharangdhar", Project: project, Source: "signup", Added: *now, NextAt: now.Add(time.Hour)}
+		s.Leads[k] = &CampLead{Key: k, Name: "Sharangdhar", Project: project, Source: "whatsapp", Added: *now, NextAt: now.Add(time.Hour)} // an old lead: a sign-up is nudged faster (TestSignupCadence)
 	})
 	r := &Runner{Log: t.Logf, Projects: func() []string { return []string{project} }}
 	_ = changeCamp(func(s *campState) { s.Leads[k].NextAt = *now })
@@ -236,7 +236,7 @@ func TestTalkingStopsAfterFourUnanswered(t *testing.T) {
 	project, _, now := campSetup(t)
 	k := "919800000098@s.whatsapp.net"
 	_ = changeCamp(func(s *campState) {
-		s.Leads[k] = &CampLead{Key: k, Project: project, Source: "signup", Talking: true, Nudges: campMaxNudges,
+		s.Leads[k] = &CampLead{Key: k, Project: project, Source: "whatsapp", Talking: true, Nudges: campMaxNudges,
 			Sent: []CampMsg{{Step: 5, At: *now}}}
 	})
 	storeMessages(k, Record{ID: "u1", At: now.Add(-time.Hour), Text: "126"})
