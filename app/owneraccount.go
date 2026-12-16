@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -67,10 +68,20 @@ func ownerDialogKeys(screen string) ([]string, string) {
 			start, kind = i, "limit"
 			break
 		}
-		// "Copy this session to a@b.in?", not "…to Claude Desktop?"
-		if strings.HasPrefix(l, "Copy this session to ") && strings.HasSuffix(l, "?") && strings.Contains(l, "@") {
-			start, kind = i, "copy"
-			break
+		// "Copy this session to a@b.in?", not "…to Claude Desktop?". A narrow
+		// tile may wrap the address onto the next line.
+		if strings.HasPrefix(l, "Copy this session to") {
+			full := l
+			if !strings.HasSuffix(l, "?") && i+1 < end {
+				full += " " + strings.TrimSpace(lines[i+1])
+			}
+			if strings.HasSuffix(full, "?") && strings.Contains(full, "@") {
+				start, kind = i, "copy"
+				if full != l {
+					start = i + 1 // options start below the wrapped address
+				}
+				break
+			}
 		}
 	}
 	if start < 0 {
@@ -87,6 +98,14 @@ func ownerDialogKeys(screen string) ([]string, string) {
 			strings.HasPrefix(l, "Logged in as") || strings.HasPrefix(l, "Continuing this conversation") ||
 			strings.HasPrefix(l, "history,") || strings.HasPrefix(l, "account.") || strings.HasSuffix(l, ".") {
 			continue // the question's own text, not an option
+		}
+		// A narrow tile wraps an option: "Copy to support@… and" / "continue".
+		// Options start with a capital ("Copy", "Continue", "Wait"); a line
+		// starting lowercase belongs to the one above (#3831, 2026-12-16:
+		// cs logged "can't read it" and the tile waited for the user).
+		if r, _ := utf8.DecodeRuneInString(l); !selected && len(opts) > 0 && unicode.IsLower(r) {
+			opts[len(opts)-1] += " " + l
+			continue
 		}
 		if selected {
 			cursor = len(opts)
