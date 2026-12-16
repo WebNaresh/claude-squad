@@ -84,3 +84,33 @@ func TestProjectTabs_QuietTabsLeaveTheRow(t *testing.T) {
 		t.Fatal("tab stayed after leaving it")
 	}
 }
+
+// Tabs that don't fit are counted in a clickable "‹ N" / "N ›" chip, and a
+// click opens the nearest one (2026-12-16: the left projects couldn't be
+// reached).
+func TestProjectTabs_OverflowChips(t *testing.T) {
+	var ps []string
+	for _, n := range []string{"claude-squad", "glitchgrab", "gai-tools", "vaibhav_kolhe", "monthly-bill-breakup", "web_naresh", "school_erp_kolte", "practice-stack", "abhyaiska"} {
+		ps = append(ps, "/c/"+n)
+	}
+	tabs := NewProjectTabs()
+	tabs.SetWidth(110)
+	tabs.SetProjects(ps, "/c/abhyaiska") // the last one: tabs drop off the left
+	row := ansi.Strip(tabs.String())
+	require.LessOrEqual(t, lipgloss.Width(tabs.String()), 110)
+	i := strings.Index(row, "‹ ")
+	require.GreaterOrEqual(t, i, 0, row)
+	require.Equal(t, HitLeft, tabs.HitTest(lipgloss.Width(row[:i])+1))
+	left := tabs.ScrollTab(HitLeft)
+	require.Less(t, left, len(ps)-1)
+	require.Equal(t, ps[left], tabs.Select(left))
+
+	tabs.SetProjects(ps, "/c/claude-squad") // the first one: tabs drop off the right
+	row = ansi.Strip(tabs.String())
+	require.NotContains(t, row, "‹ ")
+	j := strings.Index(row, " ›")
+	require.Greater(t, j, 0, row)
+	require.Equal(t, HitRight, tabs.HitTest(lipgloss.Width(row[:j])+1)) // a column, not a byte
+	require.Greater(t, tabs.ScrollTab(HitRight), 0)
+	require.LessOrEqual(t, lipgloss.Width(tabs.String()), 110)
+}
