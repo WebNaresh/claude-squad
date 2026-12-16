@@ -924,11 +924,23 @@ func settleCampaign() {
 			ups = append(ups, upd{key, "done", false})
 		}
 	}
-	if len(ups) == 0 && len(stuck) == 0 && len(talk) == 0 {
+	if len(ups) == 0 && len(stuck) == 0 && len(talk) == 0 && !anyUnlisted() {
 		return
 	}
 	var pushes []leadPush // statuses for the admin, written after the lock
 	_ = changeCamp(func(s *campState) {
+		// Every running lead has a row in the admin's lead list, once: the app
+		// never adds one (a sign-up like Prashant, 2026-12-16, wasn't listed).
+		// "new" for a phone that owns a library is saved as signed_up there.
+		for _, l := range s.Leads {
+			if l.Stopped == "" && l.Pushed == "" {
+				st := "new"
+				if l.Talking {
+					st = "talking"
+				}
+				pushes = append(pushes, pushOnce(l, leadPush{Status: st, Note: clip(l.Note, 300)}, st)...)
+			}
+		}
 		for _, t := range talk {
 			l := s.Leads[t.key]
 			if l == nil || (l.Stopped != "" && !t.revive) {
@@ -946,7 +958,7 @@ func settleCampaign() {
 				pushes = append(pushes, pushOnce(l, leadPush{Status: "talking"}, "talking")...)
 				appendContactLog(t.key, "replied to the campaign; follow-ups continue (set up, then paid)")
 			}
-			if t.hot {
+			if t.hot && !l.LaterAt.After(campNow()) { // a "later" lead stays later until they write again
 				day := campNow().In(ist).Format("2006-01-02")
 				pushes = append(pushes, pushOnce(l, leadPush{Status: "interested", Priority: "hot"}, "interested:"+day)...)
 			}
@@ -1327,7 +1339,11 @@ func EnrolSignup(project, phone, name, note string) error {
 		if CampaignMode() == "off" {
 			feed("📣 new sign-up: %s (+%s) added, but the campaign is off: no welcome until cs whatsapp campaign signups (or on)", name, phone)
 		} else {
-			feed("📣 new sign-up: %s (+%s), welcoming them now", name, phone)
+			if campInHours(campNow()) {
+				feed("📣 new sign-up: %s (+%s), welcoming them now", name, phone)
+			} else { // no messages at night: say when it goes, not "now"
+				feed("📣 new sign-up: %s (+%s), welcome goes at %02d:%02d (no messages at night)", name, phone, campStartMin/60, campStartMin%60)
+			}
 		}
 		appendContactLog(key, "signed up: "+note)
 		_ = RequestCampaign()
