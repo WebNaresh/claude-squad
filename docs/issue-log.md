@@ -949,3 +949,9 @@ Entry format: what the user saw → cause → fix → guard (test or log line) �
 - **Seen:** the GlitchRecord group was made minutes before a session tried to send to it; cs said no such chat, and the session told the user to re-scan the QR.
 - **Cause:** the chat list (`chats.json`) reloaded groups from WhatsApp only every 10 minutes (`saveChats`).
 - **Fix:** `events.JoinedGroup` / `events.GroupInfo` mark the list stale, so it reloads on the next tick; a send whose name matches nothing reloads the list once (at most every 30 s) and looks again. Re-linking is never the fix for this.
+
+## A lead's "later" follow-up date overwritten; lead status not in the admin (2026-12-16)
+
+- **Seen:** Abhishek Jagtap said "we will use ur software after one year, close this lead for now". cs noted "follow up 15 Nov 2027", but `next_at` said 17 Dec 2026, and the Abhyasika admin had no row for him.
+- **Cause:** `settleCampaign` recomputed `NextAt` from the chat's last message (the quiet-chat nudge) on every tick, after `scheduleLater` had set the date. Nothing wrote lead statuses to the admin yet (route had just shipped).
+- **Fix:** `LaterAt`/`LaterSet` keep the later date until they write again more than 15 min after it (`laterGrace`). `leadstatus.go` writes talking / interested+hot / later / not_interested to the admin's `lead-status` route and reads it before each follow-up (hand edits win). His row was set by hand: later, 15 Nov 2027.
