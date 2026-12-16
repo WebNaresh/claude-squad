@@ -16,6 +16,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"regexp"
 	"strings"
 	"time"
@@ -54,11 +55,15 @@ func leadStatusRoute(project string) (string, string) {
 		return u, k
 	}
 	pu, err := url.Parse(u)
-	if err != nil {
-		return "", ""
+	if err != nil || pu.Scheme != "https" {
+		return "", "" // the key never goes out in clear text
 	}
-	for ou, k := range keys { // the same admin's key (owner-status on the same host)
-		if x, err := url.Parse(ou); err == nil && x.Host == pu.Host && k != "" {
+	// The same admin's key: an owner-status route registered with it, on the
+	// same https host and in the same folder (…/mcp/owner-status ↔
+	// …/mcp/lead-status). Host alone would hand the key to any path there.
+	for ou, k := range keys {
+		x, err := url.Parse(ou)
+		if err == nil && k != "" && x.Scheme == "https" && x.Host == pu.Host && path.Dir(x.Path) == path.Dir(pu.Path) {
 			return u, k
 		}
 	}
