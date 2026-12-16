@@ -961,3 +961,9 @@ Entry format: what the user saw → cause → fix → guard (test or log line) �
 - **Seen:** "This session belongs to another account" stayed open in a small grid tile; activity.log: "Claude's account question is open but cs can't read it".
 - **Cause:** the tile wrapped the options ("Copy to support@… and" / "continue"), so `ownerDialogKeys` saw each piece as its own option and never found "Copy to … and continue".
 - **Fix:** a line starting lowercase is joined to the option above (options start with a capital). Test `TestOwnerDialogWrapped`. Answered live at 09:45:52 after the rebuild.
+
+## Projects scrolled off the tab row couldn't be reached (2026-12-16)
+
+- **Seen:** "I am not able to view the left project": the row showed a bare "‹" at the left edge; tabs past the right edge were cut off with no sign.
+- **Cause:** `ProjectTabs.String` dropped tabs on the left to keep the active one visible, drew "‹" with no count and no click target, and let the right side run past the width.
+- **Fix:** "‹ N" and "N ›" chips count the tabs off each side; a click opens the nearest one, so each click moves one tab further (`HitLeft`/`HitRight`, `ScrollTab`; `app/app.go`). The row never runs past the width. Test `TestProjectTabs_OverflowChips`.
