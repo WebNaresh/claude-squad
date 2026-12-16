@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 )
@@ -38,6 +39,7 @@ type leadPush struct {
 	Status, Priority   string
 	At                 time.Time // later: the follow-up date
 	Note               string
+	Mark               string // the CampLead.Pushed it set (pushOnce)
 }
 
 // hotRe: they asked about price, plan or signing up: interested, hot.
@@ -141,9 +143,25 @@ func pushLeads(ps []leadPush) {
 		return
 	}
 	leadPushRun(func() {
+		// A batch (the first listing of every lead) is one summary line, not
+		// a line per lead (user, 2026-12-16: "what is this happening").
+		quiet := len(ps) > 3
+		ok, failed := map[string]int{}, 0
 		for _, p := range ps {
 			if err := leadStatusSet(p); err != nil {
-				feed("📣 campaign: couldn't update %s in the admin (%v)", p.Name, err)
+				failed++
+				_ = changeCamp(func(s *campState) { // not written: try again on the next look
+					if x := s.Leads[p.Key]; x != nil && x.Pushed == p.Mark {
+						x.Pushed = ""
+					}
+				})
+				if !quiet {
+					feed("📣 campaign: couldn't update %s in the admin (%v)", p.Name, err)
+				}
+				continue
+			}
+			if quiet {
+				ok[p.Status]++
 				continue
 			}
 			what := p.Status
@@ -154,6 +172,18 @@ func pushLeads(ps []leadPush) {
 				what += ", follow up " + p.At.In(ist).Format("2 Jan 2006")
 			}
 			feed("📣 campaign: %s → %s in the admin", p.Name, what)
+		}
+		if quiet {
+			var parts []string
+			for st, n := range ok {
+				parts = append(parts, fmt.Sprintf("%d %s", n, st))
+			}
+			sort.Strings(parts)
+			line := "📣 campaign: lead list in the admin updated: " + strings.Join(parts, ", ")
+			if failed > 0 {
+				line += fmt.Sprintf(" (%d failed, retried on the next look)", failed)
+			}
+			feed("%s", line)
 		}
 	})
 }
@@ -201,7 +231,7 @@ func pushOnce(l *CampLead, p leadPush, mark string) []leadPush {
 		return nil // no admin for this project: nothing to remember either
 	}
 	l.Pushed = mark
-	p.Key, p.Project, p.Name = l.Key, l.Project, l.Name
+	p.Key, p.Project, p.Name, p.Mark = l.Key, l.Project, l.Name, mark
 	return []leadPush{p}
 }
 
@@ -215,4 +245,17 @@ func leadHot(l *CampLead, now time.Time) bool {
 	}
 	t, err := time.ParseInLocation("2006-01-02", day, ist)
 	return err == nil && now.Sub(t) < 3*24*time.Hour // that day plus the next 2
+}
+
+// anyUnlisted: a running lead has no row in its admin yet (and the project
+// has one), so settleCampaign has a "new" to write.
+func anyUnlisted() bool {
+	for _, l := range readCamp().Leads {
+		if l.Stopped == "" && l.Pushed == "" {
+			if _, k := leadStatusRoute(l.Project); k != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
