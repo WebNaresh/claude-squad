@@ -94,6 +94,9 @@ type CampLead struct {
 	// up 15 Nov 2027" was saved, then the chat going quiet moved it to 17 Dec).
 	LaterAt  time.Time `json:"later_at,omitempty"`
 	LaterSet time.Time `json:"later_set,omitempty"`
+	// Pushed: the last status cs wrote to the admin (leadstatus.go), so a
+	// settle tick doesn't write the same one again.
+	Pushed string `json:"pushed,omitempty"`
 }
 
 // CampMsg is one campaign message and whether they replied to it.
@@ -695,6 +698,10 @@ func (r *Runner) campaignTick(onWA onWhatsApp) {
 		feed("📣 campaign: %s has paid: follow-ups stop", l.Name)
 		return
 	}
+	if act, why := adminSays(l); act != "" { // a hand edit in the admin wins
+		feed("📣 campaign: %s not sent: %s", l.Name, why)
+		return
+	}
 	draftMu.Lock() // one Claude at a time, shared with replies
 	out, err := campaignWrite(r.Claude, l.Project, l, campExamples(s, l.Project))
 	draftMu.Unlock()
@@ -769,6 +776,9 @@ func pickCampLead(s campState, now time.Time) (*CampLead, string) {
 		return nil, ""
 	}
 	sort.Slice(due, func(i, j int) bool {
+		if hi, hj := leadHot(due[i], now), leadHot(due[j], now); hi != hj {
+			return hi // asked the price lately: their follow-up first (user, 2026-12-16)
+		}
 		if due[i].Step != due[j].Step {
 			return due[i].Step > due[j].Step // finish sequences before starting new ones
 		}
@@ -793,6 +803,7 @@ type talkUpd struct {
 	answered  bool      // they wrote after our last follow-up
 	quietFrom time.Time // the chat's last message, either side
 	theirsAt  time.Time // their last message
+	hot       bool      // their new messages ask about price, plan or signing up
 	revive    bool
 }
 
@@ -856,7 +867,7 @@ func settleCampaign() {
 				ups = append(ups, upd{key, "no answer", false})
 				break
 			}
-			talk = append(talk, talkUpd{key: key, answered: len(fresh) > 0, quietFrom: lastAny, theirsAt: lastTheirs})
+			talk = append(talk, talkUpd{key: key, answered: len(fresh) > 0, quietFrom: lastAny, theirsAt: lastTheirs, hot: hotRe.MatchString(strings.Join(fresh, " "))})
 		case never[key]:
 			ups = append(ups, upd{key, "unlinked", false})
 		case !l.Talking && l.Step >= campMaxSteps:
@@ -866,6 +877,7 @@ func settleCampaign() {
 	if len(ups) == 0 && len(stuck) == 0 && len(talk) == 0 {
 		return
 	}
+	var pushes []leadPush // statuses for the admin, written after the lock
 	_ = changeCamp(func(s *campState) {
 		for _, t := range talk {
 			l := s.Leads[t.key]
@@ -881,7 +893,12 @@ func settleCampaign() {
 					l.Sent[len(l.Sent)-1].Reply = true
 				}
 				feed("📣 campaign: %s replied: cs keeps following up toward set-up and payment", l.Name)
+				pushes = append(pushes, pushOnce(l, leadPush{Status: "talking"}, "talking")...)
 				appendContactLog(t.key, "replied to the campaign; follow-ups continue (set up, then paid)")
+			}
+			if t.hot {
+				day := campNow().In(ist).Format("2006-01-02")
+				pushes = append(pushes, pushOnce(l, leadPush{Status: "interested", Priority: "hot"}, "interested:"+day)...)
 			}
 			if t.answered {
 				l.Nudges = 0
@@ -891,6 +908,7 @@ func settleCampaign() {
 			}
 			if !l.LaterAt.IsZero() && t.theirsAt.After(l.LaterSet.Add(laterGrace)) {
 				l.LaterAt, l.LaterSet = time.Time{}, time.Time{} // they wrote again: talking now
+				pushes = append(pushes, pushOnce(l, leadPush{Status: "talking"}, "talking")...)
 			}
 			if l.LaterAt.After(campNow()) {
 				l.NextAt = l.LaterAt // "later" wins over the quiet-chat nudge
@@ -904,6 +922,9 @@ func settleCampaign() {
 				continue
 			}
 			l.Stopped = u.why
+			if u.why == "stop asked" {
+				pushes = append(pushes, pushOnce(l, leadPush{Status: "not_interested", Note: "asked to stop on WhatsApp"}, "not_interested")...)
+			}
 			if u.reply && len(l.Sent) > 0 {
 				l.Sent[len(l.Sent)-1].Reply = true
 			}
@@ -918,6 +939,7 @@ func settleCampaign() {
 			}
 		}
 	})
+	pushLeads(pushes)
 }
 
 // campQueue sends one message (Queue; a stub in tests).
@@ -1638,6 +1660,7 @@ func scheduleLater(key string, at time.Time, why string) string {
 		return ""
 	}
 	saved := ""
+	var later []leadPush
 	_ = changeCamp(func(s *campState) {
 		l := s.Leads[key]
 		if l == nil {
@@ -1650,7 +1673,9 @@ func scheduleLater(key string, at time.Time, why string) string {
 		}
 		l.Note = clip(l.Note+" | later: "+clip(oneLine(why), 80)+" → follow up "+at.In(ist).Format("2 Jan 2006"), 400)
 		saved = at.In(ist).Format("2 Jan 2006")
+		later = pushOnce(l, leadPush{Status: "later", At: at, Note: "Said later: " + clip(oneLine(why), 200)}, "later:"+saved)
 	})
+	pushLeads(later)
 	if saved != "" {
 		appendContactLog(key, "said later: follow up on "+saved)
 	}
