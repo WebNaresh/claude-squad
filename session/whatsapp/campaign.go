@@ -503,6 +503,16 @@ func (l *CampLead) nextAt(now time.Time, step int) time.Time {
 	return time.Date(d.Year(), d.Month(), d.Day(), m/60, m%60, campRand.Intn(60), 0, ist)
 }
 
+// signupWelcomeEarly: a night sign-up's welcome may go from 08:00, two hours
+// before the campaign's own hours (replies held at night go at 07:00).
+const signupWelcomeEarly = 8 * 60
+
+func signupWelcomeHours(t time.Time) bool {
+	t = t.In(ist)
+	m := t.Hour()*60 + t.Minute()
+	return m >= signupWelcomeEarly && m < campEndMin
+}
+
 func campNextAt(now time.Time, step int) time.Time {
 	g := campGaps[min(step-1, len(campGaps)-1)]
 	days := g[0] + campRand.Intn(g[1]-g[0]+1)
@@ -707,10 +717,17 @@ func (r *Runner) campaignTick(onWA onWhatsApp) {
 	settleCampaign()
 	dropTeammates(campTeam())
 	s := readCamp()
-	if !campInHours(now) {
+	// A sign-up from the night is welcomed first thing in the morning, before
+	// the campaign's hours (user, 2026-12-16: Prashant signed up at 00:48; "at
+	// morning we should message, it is more easy to convert").
+	early := !campInHours(now)
+	if early && !signupWelcomeHours(now) {
 		return
 	}
 	l, why := pickSignup(s, now) // a new sign-up is welcomed at once: no pacing, no caps
+	if early && (l == nil || l.Step != 0) {
+		return // before 10:00 only a welcome goes
+	}
 	if l == nil && now.Before(s.NextSend) {
 		return
 	}
@@ -1339,10 +1356,10 @@ func EnrolSignup(project, phone, name, note string) error {
 		if CampaignMode() == "off" {
 			feed("📣 new sign-up: %s (+%s) added, but the campaign is off: no welcome until cs whatsapp campaign signups (or on)", name, phone)
 		} else {
-			if campInHours(campNow()) {
+			if signupWelcomeHours(campNow()) {
 				feed("📣 new sign-up: %s (+%s), welcoming them now", name, phone)
 			} else { // no messages at night: say when it goes, not "now"
-				feed("📣 new sign-up: %s (+%s), welcome goes at %02d:%02d (no messages at night)", name, phone, campStartMin/60, campStartMin%60)
+				feed("📣 new sign-up: %s (+%s), welcome goes at %02d:%02d (no messages at night)", name, phone, signupWelcomeEarly/60, signupWelcomeEarly%60)
 			}
 		}
 		appendContactLog(key, "signed up: "+note)
