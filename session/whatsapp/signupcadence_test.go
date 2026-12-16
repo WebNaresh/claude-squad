@@ -40,3 +40,26 @@ func TestSignupCadence(t *testing.T) {
 		t.Error("two messages in one day")
 	}
 }
+
+// A night sign-up is welcomed from 08:00; other leads still wait for 10:00.
+func TestNightSignupWelcomedEarly(t *testing.T) {
+	project, now, _ := leadSetup(t)
+	*now = time.Date(2026, 12, 16, 8, 24, 0, 0, ist)
+	sent := []string{}
+	campQueue = func(to, text string) error { sent = append(sent, to); return nil }
+	_ = changeCamp(func(s *campState) {
+		s.Leads["919980540821@s.whatsapp.net"] = &CampLead{Key: "919980540821@s.whatsapp.net", Name: "Prashant", Project: project, Source: "signup",
+			Added: now.Add(-7 * time.Hour), NextAt: now.Add(-7 * time.Hour)}
+		s.Leads["919000000030@s.whatsapp.net"] = &CampLead{Key: "919000000030@s.whatsapp.net", Project: project, Source: "import", NextAt: now.Add(-time.Hour)}
+	})
+	r := &Runner{Log: t.Logf, Projects: func() []string { return []string{project} }}
+	r.campaignTick(func(string) (bool, error) { return true, nil })
+	r.campaignTick(func(string) (bool, error) { return true, nil })
+	if len(sent) != 1 || sent[0] != "919980540821@s.whatsapp.net" {
+		t.Fatalf("at 08:24 sent %v, want only the sign-up's welcome", sent)
+	}
+	*now = time.Date(2026, 12, 16, 7, 30, 0, 0, ist)
+	if signupWelcomeHours(*now) {
+		t.Error("07:30 is too early")
+	}
+}
