@@ -1,6 +1,7 @@
 package whatsapp
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -34,18 +35,19 @@ func TestLeadStatusPushes(t *testing.T) {
 	storeMessages(key, Record{ID: "1", At: sent.Add(time.Minute), Text: "40 seats hain"})
 	settleCampaign()
 	settleCampaign()
-	if len(*got) != 1 || (*got)[0].Status != "talking" || (*got)[0].Name != "Ravi" {
+	// first its row ("new"), then talking once
+	if len(*got) != 2 || (*got)[0].Status != "new" || (*got)[1].Status != "talking" || (*got)[1].Name != "Ravi" {
 		t.Fatalf("after a reply: %+v", *got)
 	}
 	storeMessages(key, Record{ID: "2", At: sent.Add(2 * time.Minute), Text: "price kitna hai?"})
 	settleCampaign()
 	settleCampaign()
-	if len(*got) != 2 || (*got)[1].Status != "interested" || (*got)[1].Priority != "hot" {
+	if len(*got) != 3 || (*got)[2].Status != "interested" || (*got)[2].Priority != "hot" {
 		t.Fatalf("after a price ask: %+v", *got)
 	}
 	later := time.Date(2027, 6, 1, 11, 0, 0, 0, ist)
 	scheduleLater(key, later, "exams first")
-	if len(*got) != 3 || (*got)[2].Status != "later" || !(*got)[2].At.Equal(later) {
+	if len(*got) != 4 || (*got)[3].Status != "later" || !(*got)[3].At.Equal(later) {
 		t.Fatalf("after later: %+v", *got)
 	}
 	k2 := "919000000002@s.whatsapp.net"
@@ -134,5 +136,48 @@ func TestLeadStatusRouteScope(t *testing.T) {
 		if _, k := leadStatusRoute(project); k != want {
 			t.Errorf("%s: key %q, want %q", route, k, want)
 		}
+	}
+}
+
+// A new sign-up (Prashant, 2026-12-16) gets a row in the admin's lead list
+// before any reply; a stopped lead doesn't.
+func TestSignupListedInAdmin(t *testing.T) {
+	project, now, _ := leadSetup(t)
+	got := []leadPush{}
+	leadStatusSet = func(p leadPush) error { got = append(got, p); return nil }
+	_ = changeCamp(func(s *campState) {
+		s.Leads["919980540821@s.whatsapp.net"] = &CampLead{Key: "919980540821@s.whatsapp.net", Name: "Prashant", Project: project, Source: "signup", Added: *now, NextAt: *now}
+		s.Leads["919000000020@s.whatsapp.net"] = &CampLead{Key: "919000000020@s.whatsapp.net", Project: project, Stopped: "paid"}
+	})
+	settleCampaign()
+	settleCampaign()
+	if len(got) != 1 || got[0].Name != "Prashant" || got[0].Status != "new" {
+		t.Fatalf("pushed %+v", got)
+	}
+}
+
+// A write that fails is tried again; a batch is one feed line.
+func TestLeadPushRetry(t *testing.T) {
+	project, now, _ := leadSetup(t)
+	fail := true
+	var ok []string
+	leadStatusSet = func(p leadPush) error {
+		if fail {
+			return fmt.Errorf("502")
+		}
+		ok = append(ok, p.Name)
+		return nil
+	}
+	_ = changeCamp(func(s *campState) {
+		s.Leads["91a@s.whatsapp.net"] = &CampLead{Key: "91a@s.whatsapp.net", Name: "A", Project: project, Added: *now, NextAt: now.Add(time.Hour)}
+	})
+	settleCampaign()
+	if readCamp().Leads["91a@s.whatsapp.net"].Pushed != "" {
+		t.Fatal("a failed write must be tried again")
+	}
+	fail = false
+	settleCampaign()
+	if len(ok) != 1 || readCamp().Leads["91a@s.whatsapp.net"].Pushed != "new" {
+		t.Fatalf("retry: %v", ok)
 	}
 }
