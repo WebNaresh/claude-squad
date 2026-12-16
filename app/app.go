@@ -903,6 +903,8 @@ func (m *home) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, chooseProjectCmd
 			case hit == ui.HitMore:
 				return m, m.openTabPicker()
+			case hit == ui.HitLeft || hit == ui.HitRight: // "‹ N" / "N ›": the next tab off the row
+				return m, m.switchProject(m.projectTabs.Select(m.projectTabs.ScrollTab(hit)))
 			case hit >= 0:
 				return m, m.switchProject(m.projectTabs.Select(hit))
 			}
