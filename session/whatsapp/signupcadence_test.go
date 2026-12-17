@@ -24,8 +24,10 @@ func TestSignupCadence(t *testing.T) {
 	if su.maxSteps() != 7 || old.maxSteps() != campMaxSteps || su.nudgeGap(0) != 24*time.Hour {
 		t.Errorf("sign-up steps %d, old %d, first nudge %v", su.maxSteps(), old.maxSteps(), su.nudgeGap(0))
 	}
-	if g := old.nextAt(*now, 1).Sub(*now); g < 24*time.Hour {
-		t.Errorf("old lead's next message in %v: must stay days apart", g)
+	// Old leads: the next day at the earliest, in the 10:00-12:00 slot
+	// (user, 2026-12-17: first gap 1-2 days, follow-ups in the morning).
+	if n := old.nextAt(*now, 1); n.Sub(*now) < 20*time.Hour || n.In(ist).Hour() < 10 || n.In(ist).Hour() >= 12 {
+		t.Errorf("old lead's next message at %v: must be a later morning", n.In(ist))
 	}
 	// a sign-up's follow-up is picked ahead of the pacing, once a day at most
 	s := campState{Leads: map[string]*CampLead{
