@@ -23,7 +23,7 @@ import (
 
 // "Failed to authenticate" / "not logged in": the account was being
 // switched (/login) when the reply was written (user, 2026-12-15 22:33).
-var limitFailRe = regexp.MustCompile(`(?i)hit your [a-z0-9 -]*limit|usage limit|out of usage|rate.?limit|overloaded|failed to authenticate|not logged in|invalid (api key|bearer)|oauth token|please run /login|\b401\b`)
+var limitFailRe = regexp.MustCompile(`(?i)hit your [a-z0-9 -]*limit|usage limit|out of usage|rate.?limit|overloaded|failed to authenticate|session expired|could not be refreshed|not logged in|invalid (api key|bearer)|oauth token|please run /login|\b401\b`)
 
 // resetRe reads "resets 10:10pm" / "resets 8pm".
 var resetRe = regexp.MustCompile(`(?i)resets (\d{1,2})(?::(\d{2}))?\s*([ap]m)`)
@@ -104,12 +104,27 @@ func (r *Runner) retryLimitFailed(now time.Time) {
 		if key == "" {
 			key = d.JID
 		}
-		if d.State != "failed" || !limitFailRe.MatchString(d.Note) || now.Sub(d.At) > limitRetryMaxAge || done[key] {
+		if d.State == "checking" && !r.connectedAt.IsZero() && d.At.Before(r.connectedAt) && now.Sub(d.At) < limitRetryMaxAge {
+			// a code check that died with the old runner: run it again
+			_ = UpdateDraft(d.ID, func(x *Draft) { x.State = "dropped" })
+			orig := d
+			orig.ID = strings.TrimSuffix(d.ID, "-checking")
+			feed("   %s → the code check stopped when cs restarted: checking again", d.Chat)
+			go r.codeCheck(orig, key, d.At)
+			continue
+		}
+		// a writer that died with an older runner (a self-update restarted
+		// cs while it slept between Claude retries) leaves "writing"
+		// forever: Ayush's "70" at 22:27, 2026-12-15
+		orphan := d.State == "writing" && !r.connectedAt.IsZero() && d.At.Before(r.connectedAt) && now.Sub(d.At) > 2*time.Minute
+		if !(orphan || d.State == "failed" && limitFailRe.MatchString(d.Note)) || now.Sub(d.At) > limitRetryMaxAge || done[key] {
 			continue
 		}
 		last := r.limitRetry.tried[key]
 		why := ""
 		switch reset, ok := limitFailReset(d.Note, d.At); {
+		case orphan:
+			why = "cs restarted while it waited for Claude"
 		case switched:
 			why = "Claude account changed"
 		case ok && !now.Before(reset.Add(time.Minute)) && last.Before(reset):
