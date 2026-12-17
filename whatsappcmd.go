@@ -375,6 +375,17 @@ var whatsappCmd = &cobra.Command{
 			return campaignCmd(args[1:])
 		case "facts":
 			return factsCmd(args[1:])
+		case "cache":
+			return cacheCmd(args[1:])
+		case "ollama":
+			fmt.Println("Ollama reply gate:", whatsapp.OllamaStats())
+			if whatsapp.OllamaDisabledEnv() {
+				fmt.Println("  CS_NO_OLLAMA=1 is set → all replies go to Sonnet")
+				fmt.Println("  To re-enable: unset CS_NO_OLLAMA")
+			} else {
+				fmt.Println("  To disable: export CS_NO_OLLAMA=1")
+			}
+			return nil
 		case "pause":
 			if len(args) > 1 { // one chat: it gets drafts only from now on
 				return whatsappPauseChat(strings.Join(args[1:], " "))
@@ -887,6 +898,37 @@ func liveKeys() func() {
 
 // factsCmd is `cs whatsapp facts [add|drop <n>]`: what a code check learned,
 // waiting for an OK before it goes into the project's playbook.
+func cacheCmd(args []string) error {
+	links := whatsapp.ReadLinks()
+	if len(args) > 0 && args[0] == "clear" {
+		total := 0
+		for _, l := range links {
+			n := whatsapp.ClearCache(l.Project)
+			if n > 0 {
+				fmt.Printf("cleared %d cached answers for %s\n", n, filepath.Base(l.Project))
+				total += n
+			}
+		}
+		if total == 0 {
+			fmt.Println("no cached answers to clear")
+		}
+		return nil
+	}
+	any := false
+	for _, l := range links {
+		s := whatsapp.CacheStats(l.Project)
+		if s != "" && !strings.HasPrefix(s, "0 ") {
+			fmt.Printf("%s: %s\n", filepath.Base(l.Project), s)
+			any = true
+		}
+	}
+	if !any {
+		fmt.Println("no cached answers yet (they build up as customers ask questions)")
+	}
+	fmt.Println("\ncs whatsapp cache clear  removes all cached answers (forces Sonnet to re-answer)")
+	return nil
+}
+
 func factsCmd(args []string) error {
 	if len(args) == 2 && (args[0] == "add" || args[0] == "drop") {
 		n, err := strconv.Atoi(args[1])
