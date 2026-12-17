@@ -196,28 +196,30 @@ func TestTalkingFollowUps(t *testing.T) {
 	storeMessages(k, Record{ID: "t2", At: now.Add(time.Minute), FromMe: true, Text: "126 seats, badiya sir"})
 	settleCampaign()
 	l := readCamp().Leads[k]
-	if l.Stopped != "" || !l.Talking || l.Nudges != 0 || !l.NextAt.Equal(now.Add(time.Minute).Add(48*time.Hour)) {
+	// Next follow-up: the next morning, 10:00-12:00 IST (user, 2026-12-17).
+	day := func(t time.Time) time.Time { y, m, d := t.In(ist).Date(); return time.Date(y, m, d, 0, 0, 0, 0, ist) }
+	if l.Stopped != "" || !l.Talking || l.Nudges != 0 || !day(l.NextAt).Equal(day(now.AddDate(0, 0, 1))) || l.NextAt.In(ist).Hour() < 10 || l.NextAt.In(ist).Hour() >= 12 {
 		t.Fatalf("after reply: %+v", l)
 	}
-	// Quiet one day: nothing. Quiet two days: follow-up 1.
-	*now = now.Add(24 * time.Hour)
+	// Before that morning: nothing. After it: follow-up 1.
+	*now = day(now.AddDate(0, 0, 1)).Add(9*time.Hour + 30*time.Minute)
 	_ = changeCamp(func(s *campState) { s.NextSend = time.Time{} })
 	r.campaignTick(func(string) (bool, error) { return true, nil })
 	if len(*sent) != 1 {
-		t.Fatal("followed up after one quiet day")
+		t.Fatal("followed up before the morning slot")
 	}
-	*now = now.Add(25 * time.Hour)
+	*now = now.Add(3 * time.Hour)
 	r.campaignTick(func(string) (bool, error) { return true, nil })
 	if len(*sent) != 2 || readCamp().Leads[k].Nudges != 1 {
 		t.Fatalf("follow-up 1: %v %+v", *sent, readCamp().Leads[k])
 	}
-	// Next one waits 4 days, not 2.
-	*now = now.Add(3 * 24 * time.Hour)
+	// Next one waits 2 days, not 1.
+	*now = now.Add(24 * time.Hour)
 	_ = changeCamp(func(s *campState) { s.NextSend = time.Time{} })
 	settleCampaign()
 	r.campaignTick(func(string) (bool, error) { return true, nil })
 	if len(*sent) != 2 {
-		t.Fatal("second follow-up before 4 days")
+		t.Fatal("second follow-up after 1 day")
 	}
 	// They reply: count resets; "stop" ends it.
 	storeMessages(k, Record{ID: "t3", At: *now, Text: "seat layout ho gaya"})
