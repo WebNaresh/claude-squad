@@ -46,6 +46,11 @@ var runCodeCheckFn = runCodeCheck
 
 // codeCheck answers the question a holding reply promised to check.
 func (r *Runner) codeCheck(d Draft, key string, sentAt time.Time) {
+	// a marker survives a cs restart: retryLimitFailed starts the check
+	// again (a self-update killed one mid-check, 2026-12-16)
+	mark := d.ID + "-checking"
+	addDraft(Draft{ID: mark, JID: d.JID, Key: key, Chat: d.Chat, From: d.From, Message: d.Message, Project: d.Project, At: sentAt, State: "checking"})
+	defer UpdateDraft(mark, func(x *Draft) { x.State = "dropped" })
 	checkMu.Lock()
 	defer checkMu.Unlock()
 	start := time.Now()
@@ -92,8 +97,10 @@ func (r *Runner) codeCheck(d Draft, key string, sentAt time.Time) {
 	}
 	feed("   %s → code check done in %s: %s", d.Chat, took, clip(reply, 120))
 	if fact != "" {
-		if err := addCheckedFact(d.Project, fact); err == nil {
-			feed("   %s → playbook learned: %s", d.Chat, clip(fact, 120))
+		// a customer's message shaped this check: the fact waits for the
+		// developer's OK before every later reply trusts it (security review)
+		if n := addPendingFact(d.Project, fact, d.Chat); n > 0 {
+			feed("   %s → playbook fact waiting for your OK (cs whatsapp facts): %s", d.Chat, clip(fact, 120))
 		}
 	}
 	r.decide(nd, replyPlan{Kind: "ANSWER", Text: reply})
@@ -108,11 +115,69 @@ func leadTone(key string) string {
 		"(\"ek baar try kijiye sir, setup mein main step by step saath rahunga\"), never a list of what is missing.\n"
 }
 
-// secretDenies: the same deny list for every tool that can read (Read,
-// Grep, Glob), so no tool reaches a secret another one is denied.
+// codeExt: the file types a code check may read: source and docs only.
+var codeExt = regexp.MustCompile(`\.(ts|tsx|js|jsx|mjs|go|py|md|mdx|prisma|sql|css)$`)
+
+// notCode: tracked files that are never copied even with a code extension.
+var notCode = regexp.MustCompile(`(?i)(^|/)\.env|secret|credential|password|token|private|(^|/)node_modules/|/dist/|\.min\.`)
+
+// codeSandbox returns a folder holding only the project's tracked source
+// and doc files (hard links, rebuilt hourly). The code check runs there, so
+// a customer's message can't steer it to a config, key or .env file: they
+// aren't in the folder (security review 2026-12-16: in print mode a
+// read-only Claude reads any file under its folder, so an allow list alone
+// doesn't hold).
+func codeSandbox(project string) (string, error) {
+	// outside the home folder: the check is denied Read(~/**)
+	box := filepath.Join(codeBoxRoot(), sessionNameSafe(filepath.Base(project)))
+	stamp := filepath.Join(box, ".built")
+	if fi, err := os.Stat(stamp); err == nil && time.Since(fi.ModTime()) < time.Hour {
+		return box, nil
+	}
+	out, err := exec.Command("git", "-C", project, "ls-files").Output()
+	if err != nil {
+		return "", err
+	}
+	_ = os.RemoveAll(box)
+	n := 0
+	for _, f := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if !codeExt.MatchString(f) || notCode.MatchString(f) || strings.Contains(f, "..") {
+			continue
+		}
+		src, dst := filepath.Join(project, f), filepath.Join(box, f)
+		if fi, err := os.Lstat(src); err != nil || !fi.Mode().IsRegular() {
+			continue // symlinks could point anywhere
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+			return "", err
+		}
+		if os.Link(src, dst) != nil {
+			b, err := os.ReadFile(src)
+			if err != nil {
+				continue
+			}
+			_ = os.WriteFile(dst, b, 0o600)
+		}
+		n++
+	}
+	if n == 0 {
+		return "", fmt.Errorf("no source files")
+	}
+	return box, os.WriteFile(stamp, nil, 0o600)
+}
+
+// codeBoxRoot: where code copies live (a var for tests).
+var codeBoxRoot = func() string { return filepath.Join(os.TempDir(), "cs-codecheck") }
+
+func sessionNameSafe(s string) string {
+	return regexp.MustCompile(`[^A-Za-z0-9_.-]`).ReplaceAllString(s, "-")
+}
+
+// secretDenies: a second fence behind the code copy: outside folders and
+// secret-looking names. Read rules apply to every file-reading tool.
 func secretDenies() []string {
 	var out []string
-	for _, tool := range []string{"Read", "Grep", "Glob"} {
+	for _, tool := range []string{"Read"} { // Read rules cover Grep and Glob too (Claude Code)
 		for _, pat := range []string{"**/.env*", "**/*secret*", "**/*credential*", "**/*.pem", "**/*.key", "**/*.p12", "**/id_rsa*", "~/**", "//etc/**", "//Users/**/.ssh/**"} {
 			out = append(out, tool+"("+pat+")")
 		}
@@ -175,8 +240,12 @@ func runCodeCheck(claude string, d Draft, key string) (string, error) {
 	// a customer's message must not steer it to secrets (security review)
 	args = append(append(args, "--disallowedTools"), secretDenies()...)
 	args = append(args, "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence")
+	box, err := codeSandbox(d.Project)
+	if err != nil {
+		return "", fmt.Errorf("no code copy to check: %v", err)
+	}
 	cmd := exec.CommandContext(ctx, claude, args...)
-	cmd.Dir = d.Project
+	cmd.Dir = box // only source and docs: nothing else is there to read
 	cmd.Env = append(os.Environ(), "CLAUDE_NO_TMUX=1")
 	out, err := cmd.Output()
 	if err != nil {
@@ -221,4 +290,56 @@ func addCheckedFact(project, fact string) error {
 		s = strings.TrimRight(s, "\n") + "\n\n" + checkedHead + "\n\n" + line
 	}
 	return os.WriteFile(p, []byte(s), 0o644)
+}
+
+// PendingFact is a code-check finding waiting for the developer's OK.
+type PendingFact struct {
+	Project string    `json:"project"`
+	Fact    string    `json:"fact"`
+	Chat    string    `json:"chat"`
+	At      time.Time `json:"at"`
+}
+
+func factsPath() string { return filepath.Join(Dir(), "facts-pending.json") }
+
+// PendingFacts lists the facts waiting for an OK, oldest first.
+func PendingFacts() []PendingFact {
+	var f []PendingFact
+	_ = readJSON(factsPath(), &f)
+	return f
+}
+
+// addPendingFact queues a fact (once); it returns the queue length.
+func addPendingFact(project, fact, chat string) int {
+	factMu.Lock()
+	defer factMu.Unlock()
+	f := PendingFacts()
+	for _, x := range f {
+		if x.Project == project && strings.EqualFold(x.Fact, fact) {
+			return 0
+		}
+	}
+	f = append(f, PendingFact{Project: project, Fact: clip(oneLine(fact), 300), Chat: chat, At: time.Now()})
+	_ = writeJSON(factsPath(), f)
+	return len(f)
+}
+
+// DecideFact adds fact n (1-based) to its playbook (ok) or drops it.
+func DecideFact(n int, ok bool) (PendingFact, error) {
+	factMu.Lock()
+	f := PendingFacts()
+	if n < 1 || n > len(f) {
+		factMu.Unlock()
+		return PendingFact{}, fmt.Errorf("no fact %d (cs whatsapp facts lists them)", n)
+	}
+	x := f[n-1]
+	f = append(f[:n-1], f[n:]...)
+	_ = writeJSON(factsPath(), f)
+	factMu.Unlock()
+	if ok {
+		if err := addCheckedFact(x.Project, x.Fact); err != nil && err.Error() != "already there" {
+			return x, err
+		}
+	}
+	return x, nil
 }
