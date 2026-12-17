@@ -63,6 +63,10 @@ func TestAutoReply(t *testing.T) {
 		{JID: "120363@g.us", Name: "Abhyasika owners", Group: true},
 	})
 
+	// Disable Ollama in test: messages must go through the mock claude
+	// binary (say/out) so assertions on mocked replies work.
+	t.Setenv("CS_NO_OLLAMA", "1")
+
 	out := filepath.Join(t.TempDir(), "out")
 	fake := filepath.Join(t.TempDir(), "claude")
 	_ = os.WriteFile(fake, []byte("#!/bin/sh\ncat \""+out+"\"\n"), 0o755)
