@@ -89,3 +89,50 @@ func TestHotTurn(t *testing.T) {
 		t.Error("live chat should be fast")
 	}
 }
+
+// A writer that died with the old runner leaves "writing": answered again.
+func TestRetryOrphanWriting(t *testing.T) {
+	t.Setenv("CLAUDE_SQUAD_HOME", t.TempDir())
+	_ = os.MkdirAll(Dir(), 0o700)
+	now := time.Now()
+	addDraft(Draft{ID: "w1", Key: "918262900150@s.whatsapp.net", At: now.Add(-100 * time.Minute), State: "writing"})
+	addDraft(Draft{ID: "w2", Key: "919000000009@s.whatsapp.net", At: now.Add(-30 * time.Second), State: "writing"})
+	var asked []string
+	old, oldAcct := answerAgainFn, claudeAccount
+	answerAgainFn = func(_ *Runner, key string) { asked = append(asked, key) }
+	claudeAccount = func() string { return "a" }
+	t.Cleanup(func() { answerAgainFn, claudeAccount = old, oldAcct })
+	r := &Runner{connectedAt: now.Add(-10 * time.Minute)}
+	r.retryLimitFailed(now)
+	if len(asked) != 1 || asked[0] != "918262900150@s.whatsapp.net" {
+		t.Errorf("asked %v", asked)
+	}
+	if !limitFailRe.MatchString("Claude: Failed to authenticate: OAuth session expired and could not be refreshed") {
+		t.Error("OAuth expired must count")
+	}
+}
+
+// A code check that died with the old runner runs again.
+func TestRetryOrphanCodeCheck(t *testing.T) {
+	t.Setenv("CLAUDE_SQUAD_HOME", t.TempDir())
+	_ = os.MkdirAll(Dir(), 0o700)
+	now := time.Now()
+	addDraft(Draft{ID: "m9-checking", Key: "919000000010@s.whatsapp.net", Chat: "T", Message: "face hai kya", At: now.Add(-20 * time.Minute), State: "checking"})
+	old, oldAcct := runCodeCheckFn, claudeAccount
+	ran := make(chan bool, 1)
+	runCodeCheckFn = func(string, Draft, string) (string, error) { ran <- true; return "UNSURE\nREPLY: x", nil }
+	claudeAccount = func() string { return "a" }
+	t.Cleanup(func() { runCodeCheckFn, claudeAccount = old, oldAcct })
+	(&Runner{connectedAt: now.Add(-5 * time.Minute)}).retryLimitFailed(now)
+	select {
+	case <-ran:
+	case <-time.After(3 * time.Second):
+		t.Fatal("code check not run again")
+	}
+	time.Sleep(200 * time.Millisecond)
+	for _, d := range ReadDrafts() {
+		if d.ID == "m9-checking" && d.State == "checking" {
+			t.Error("marker left as checking")
+		}
+	}
+}
