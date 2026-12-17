@@ -3,6 +3,7 @@ package whatsapp
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -202,5 +203,58 @@ func TestCodeCheckUnsureDrafts(t *testing.T) {
 	}
 	if got == nil || got.State != "ready" || got.Reply != "sir, shayad hai" {
 		t.Errorf("draft: %+v", got)
+	}
+}
+
+// The code check runs in a copy that holds only tracked source and docs.
+func TestCodeSandbox(t *testing.T) {
+	t.Setenv("CLAUDE_SQUAD_HOME", t.TempDir())
+	repo := t.TempDir()
+	run := func(a ...string) {
+		if out, err := exec.Command("git", append([]string{"-C", repo}, a...)...).CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	run("init", "-q")
+	for name, body := range map[string]string{"app/page.tsx": "x", "docs/a.md": "y", ".env": "KEY=1", "config/secrets.ts": "k", "creds.json": "{}"} {
+		_ = os.MkdirAll(filepath.Dir(filepath.Join(repo, name)), 0o700)
+		_ = os.WriteFile(filepath.Join(repo, name), []byte(body), 0o600)
+	}
+	run("add", "-A")
+	old := codeBoxRoot
+	root := t.TempDir()
+	codeBoxRoot = func() string { return root }
+	t.Cleanup(func() { codeBoxRoot = old })
+	box, err := codeSandbox(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{"app/page.tsx": true, "docs/a.md": true, ".env": false, "config/secrets.ts": false, "creds.json": false} {
+		_, err := os.Stat(filepath.Join(box, name))
+		if (err == nil) != want {
+			t.Errorf("%s in sandbox = %v, want %v", name, err == nil, want)
+		}
+	}
+}
+
+func TestPendingFacts(t *testing.T) {
+	t.Setenv("CLAUDE_SQUAD_HOME", t.TempDir())
+	_ = os.MkdirAll(Dir(), 0o700)
+	project := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(project, "docs"), 0o700)
+	_ = os.WriteFile(filepath.Join(project, SupportDoc), []byte("# playbook\n"), 0o600)
+	if addPendingFact(project, "Attendance: face scan", "Abhishek") != 1 || addPendingFact(project, "attendance: FACE scan", "x") != 0 {
+		t.Fatal("queue / dedupe")
+	}
+	b, _ := os.ReadFile(filepath.Join(project, SupportDoc))
+	if strings.Contains(string(b), "face scan") {
+		t.Fatal("a pending fact must not reach the playbook")
+	}
+	if _, err := DecideFact(1, true); err != nil {
+		t.Fatal(err)
+	}
+	b, _ = os.ReadFile(filepath.Join(project, SupportDoc))
+	if !strings.Contains(string(b), "Attendance: face scan") || len(PendingFacts()) != 0 {
+		t.Errorf("after add: %s", b)
 	}
 }
