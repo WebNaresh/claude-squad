@@ -60,11 +60,12 @@ const (
 )
 
 // campGap is how long after step n (1-based, just sent) the next one goes.
-var campGaps = [][2]int{{2, 3}, {4, 6}, {7, 10}} // days, min–max
+// First gap 1-2 days (user, 2026-12-17: "we should always take a follow up").
+var campGaps = [][2]int{{1, 2}, {4, 6}, {7, 10}} // days, min–max
 
 // After a reply: quiet days before follow-up n (user: "2 days, then 4, then
 // 7"), and at most campMaxNudges unanswered follow-ups in a row.
-var nudgeGaps = []int{2, 4, 7, 7}
+var nudgeGaps = []int{1, 2, 4, 7} // user, 2026-12-17: next day first
 
 const campMaxNudges = 4
 
@@ -498,8 +499,15 @@ func (l *CampLead) nextAt(now time.Time, step int) time.Time {
 	if !l.signup() {
 		return campNextAt(now, step)
 	}
-	d := now.In(ist).AddDate(0, 0, signupGaps[min(max(step, 1)-1, len(signupGaps)-1)])
-	m := campStartMin + campRand.Intn(campEndMin-campStartMin-30)
+	return morningOf(now.In(ist).AddDate(0, 0, signupGaps[min(max(step, 1)-1, len(signupGaps)-1)]))
+}
+
+// morningOf: a random time 10:00-12:00 IST on day d. Follow-ups go in the
+// morning, never at the clock time the chat went quiet (user, 2026-12-17:
+// Pinakpani's next-day check-in was set for 18:38).
+func morningOf(d time.Time) time.Time {
+	d = d.In(ist)
+	m := campStartMin + campRand.Intn(120)
 	return time.Date(d.Year(), d.Month(), d.Day(), m/60, m%60, campRand.Intn(60), 0, ist)
 }
 
@@ -516,9 +524,7 @@ func signupWelcomeHours(t time.Time) bool {
 func campNextAt(now time.Time, step int) time.Time {
 	g := campGaps[min(step-1, len(campGaps)-1)]
 	days := g[0] + campRand.Intn(g[1]-g[0]+1)
-	d := now.In(ist).AddDate(0, 0, days)
-	m := campStartMin + campRand.Intn(campEndMin-campStartMin-30)
-	return time.Date(d.Year(), d.Month(), d.Day(), m/60, m%60, campRand.Intn(60), 0, ist)
+	return morningOf(now.In(ist).AddDate(0, 0, days))
 }
 
 // stopRe: they asked to be left alone (English, Hindi, Marathi, typed in
@@ -545,8 +551,8 @@ var campaignWrite = func(claude, project string, l *CampLead, examples string) (
 			"They wrote \"I want to know more\": tell them in ONE line what Abhyasika does for a study room owner (the playbook pitch, in plain words), " +
 			"then ask ONE question about how they run it today (register, Excel, another software?), because their answer decides what to show them. " +
 			"Never open with a generic question that ignores what they asked (\"kitni seats hain?\" to someone who asked to know more). No link.",
-		"Message 2: pick the ONE thing from the playbook that fits what they said (or the most useful one if they said nothing), say it in one line, " +
-			"mention one new feature from the playbook's news if it fits, and give the matching YouTube video from the playbook.",
+		"Message 2, they have not replied to message 1: a soft check-in, never a second pitch (user, 2026-12-17). One or two short lines in the spirit of " +
+			"\"sir message dekha? kaisa chal raha hai, koi sawal ho to batao\", picking up what message 1 said. One question.",
 		"Message 3: the offer from the playbook's Campaign section (guide them to set it up step by step here on WhatsApp; never a call or a meeting), short, one question to say yes to.",
 		"Message 4, the last one: a friendly check-in that makes it easy to say not now. Never write again after this.",
 	}
@@ -556,11 +562,22 @@ var campaignWrite = func(claude, project string, l *CampLead, examples string) (
 			"lines 2-4: three things they can do now, numbered, from the playbook's Campaign pitch (admission and fees, seat layout, fee reminders on WhatsApp);\n" +
 			"line 5: the playbook's full setup video link for new sign-ups (not the demo video: the app already sent that);\n" +
 			"line 6: one easy question so they reply (e.g. how many seats). No prices."
+		// Every later sign-up message is a check-in on the set-up, never a
+		// new pitch (user, 2026-12-17: "sir ho gaya kya? kaisa chal raha hai?").
+		check := "A check-in after the welcome; they have not replied. One or two short lines: ask whether the next set-up step is done, in the spirit of " +
+			"\"sir seat layout ho gaya kya? kaisa chal raha hai, koi problem ho to batao\" (the step from 'right now in the app': seats, then students added, then fee reminders, then paying before the trial ends). One question, warm, never a new pitch."
+		goals = []string{goals[0]}
+		for i := 1; i < l.maxSteps()-1; i++ {
+			goals = append(goals, check)
+		}
+		goals = append(goals, check+" This is the last one: make it easy to say not now, and say they can message anytime.")
 	}
 	step := min(l.Step, len(goals)-1)
 	if l.Talking {
 		goals = append(goals, "A follow-up in a conversation that went quiet (follow-up "+fmt.Sprint(l.Nudges+1)+" of "+fmt.Sprint(l.maxNudges())+"). "+
-			"Read the chat and pick up exactly where it left off. "+leadMeaning+"If how-we-know-them has \"right now in the app\", that is the truth about their set-up: never ask about a step it shows done (seats set up: ask about adding members; members added: fee reminders; all done: payment before the trial ends). "+"The goal, one step at a time: first get the library set up and in use "+
+			"Read the chat and pick up exactly where it left off. "+
+			"If our last message gave them a set-up step (import, seat layout, adding students, fee reminders), open with exactly that check-in in their language, "+
+			"e.g. \"sir <that step> ho gaya kya? kaisa chal raha hai, koi problem ho to batao\": one question, warm, never a new pitch (user, 2026-12-17). "+leadMeaning+"If how-we-know-them has \"right now in the app\", that is the truth about their set-up: never ask about a step it shows done (seats set up: ask about adding members; members added: fee reminders; all done: payment before the trial ends). "+"The goal, one step at a time: first get the library set up and in use "+
 			"(seat layout, then the first students added with their fees, then fee reminders on WhatsApp), then, once it is in use or the trial is ending, "+
 			"guide them to pay (only the way and prices the playbook gives). Ask whether the last step you suggested is done, or offer the next one; "+
 			"if they had a problem, ask if it is solved. 1-3 short lines, one question, end warm (they can message anytime). "+
@@ -992,7 +1009,7 @@ func settleCampaign() {
 			if l.LaterAt.After(campNow()) {
 				l.NextAt = l.LaterAt // "later" wins over the quiet-chat nudge
 			} else if !t.quietFrom.IsZero() {
-				l.NextAt = t.quietFrom.Add(l.nudgeGap(l.Nudges))
+				l.NextAt = morningOf(t.quietFrom.Add(l.nudgeGap(l.Nudges)))
 			}
 		}
 		for _, u := range ups {
