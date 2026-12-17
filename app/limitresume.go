@@ -3,6 +3,7 @@ package app
 import (
 	"claude-squad/config"
 	"claude-squad/session"
+	"claude-squad/session/whatsapp"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -325,6 +326,7 @@ func rcDue(tile string, now time.Time) bool {
 // returns when the next pending resume is due (zero: none), so the daemon
 // looks again right then instead of on its next 15s scan.
 func resumeAfterLimit(sessions []*session.ExternalSession, done map[string]bool, now time.Time) time.Time {
+	switchOnWhatsAppLimits(done, now)
 	var next time.Time
 	due := func(t time.Time) {
 		if t.After(now) && (next.IsZero() || t.Before(next)) {
@@ -661,4 +663,27 @@ func backToPrimary(now time.Time) {
 	session.ClearLimit(p.Name)
 	logEvent("account: primary %s reset at %s, switched back from %s", p.Name, p.LimitedUntil.Format("15:04"), from)
 	chromeFollowsAccount("back to primary")
+}
+
+// takeWhatsAppLimits is swapped in tests.
+var takeWhatsAppLimits = whatsapp.TakeClaudeLimits
+
+// switchOnWhatsAppLimits: the WhatsApp runner's own Claude call (a reply, a
+// campaign message) hit a usage limit. Switch accounts now, as for a tile,
+// instead of waiting for a tile to show the limit (2026-12-17: replies failed
+// from 10:45 till a tile showed it at 11:06). The limit is counted against
+// the account that was signed in when the call failed.
+func switchOnWhatsAppLimits(done map[string]bool, now time.Time) {
+	for _, l := range takeWhatsAppLimits() {
+		gk := "acct|" + l.At.Format(time.RFC3339)
+		if _, seen := limitOwner[gk]; !seen && l.Account != "" {
+			limitOwner[gk] = l.Account
+			saveLimitOwners()
+			logEvent("account: WhatsApp's Claude hit the limit until %s on %s", l.At.Format("15:04"), accountName(l.Account))
+		}
+		noteLimitSeen(l.At)
+		if now.Before(l.At.Add(limitMargin)) {
+			switchedOnLimit(l.At, now, done)
+		}
+	}
 }
