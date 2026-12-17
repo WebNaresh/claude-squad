@@ -644,8 +644,24 @@ func sleepUntilAccountChange(d time.Duration) {
 // ollamaURL: the local Ollama server (voice-note clean-up, media.go).
 var ollamaURL = "http://localhost:11434/api/generate"
 
+var (
+	cachedModel    string
+	cachedModelAt  time.Time
+	cachedModelMu  sync.Mutex
+	modelCacheTTL  = 60 * time.Second
+)
+
 // installedModel returns the first of models that Ollama has, or "".
+// Caches the result for 60s to avoid an HTTP round-trip on every message.
 func installedModel(models []string) string {
+	cachedModelMu.Lock()
+	if cachedModel != "" && time.Since(cachedModelAt) < modelCacheTTL {
+		m := cachedModel
+		cachedModelMu.Unlock()
+		return m
+	}
+	cachedModelMu.Unlock()
+
 	c := http.Client{Timeout: 3 * time.Second}
 	resp, err := c.Get(strings.TrimSuffix(ollamaURL, "/generate") + "/tags")
 	if err != nil {
@@ -666,6 +682,10 @@ func installedModel(models []string) string {
 	}
 	for _, m := range models {
 		if have[m] {
+			cachedModelMu.Lock()
+			cachedModel = m
+			cachedModelAt = time.Now()
+			cachedModelMu.Unlock()
 			return m
 		}
 	}
