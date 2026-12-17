@@ -38,6 +38,7 @@ var whatsappCmd = &cobra.Command{
 		"history [name|number] [-n 20]: what cs sent there, and from which Claude session (tile, session id, project).\n" +
 		"watching: chats whose replies go to a Claude tile. unwatch <name|number>: stop that (no name, inside a tile: all of its chats).\n" +
 		"calendar [connect|disconnect|status|task <name> <number> <what>]: where call tasks go. Replies never promise a call; only when a customer is still stuck after the guide (last option) cs books a 30-min \"Call <name>\" at your next free slot and tells the customer no time. connect = your Google Calendar (cs adds it there); always also a message to your own WhatsApp with an add-to-calendar link.\n" +
+		"facts [add|drop <n>]: what a code check learned (after a \"check karke batata hun\" reply), waiting for your OK before it goes into the project's playbook.\n" +
 		"pause [chat] / resume [chat]: stop every automatic message at once (auto-replies and campaign; drafts still wait for you), or with a chat name only that chat (drafts only for it). resume puts back what was on.\n" +
 		"campaign [on|signups|off|now|welcome <number> <name> [library]|preview [n] [number]|import <file.csv> [project]|stop|resume <number>|list]: marketing follow-up that SENDS on its own once on (default off; signups = only new sign-ups get a personal welcome the moment the playbook `signup-alert:` alert arrives, then follow-ups): people who sent the playbook's `enquiry:` text, plus imported numbers (CSV phone,name,status,note; status paid or skip: <why> = never message), get up to 4 messages days apart, 10:00-19:30 IST, 10 new people and 20 messages a day; stops when they reply (auto-reply takes over), say stop, or are imported as paid. preview writes the next messages without sending. learn = the weekly pitch review now: sales points with positive answers go first in the playbook, points tried 6+ times with none are deleted.\n" +
 		"leads [on|off|now]: lead follow-up: a chat about a project that went quiet 3+ days gets a nudge as a draft (never sent on its own); now = look today instead of at the next hourly check. No argument: the switch and the last week's follow-ups.\n" +
@@ -60,6 +61,9 @@ var whatsappCmd = &cobra.Command{
 			fmt.Println(line)
 			fmt.Println(whatsapp.VoiceSetup())
 			fmt.Println("campaign: " + whatsapp.CampaignSummary() + "  (cs whatsapp campaign)")
+			if n := len(whatsapp.PendingFacts()); n > 0 {
+				fmt.Printf("facts waiting for your OK: %d  (cs whatsapp facts)\n", n)
+			}
 			fmt.Println("calendar: " + calendarSummary() + "  (cs whatsapp calendar)")
 			if st.State != "linked" {
 				fmt.Println("link it: press Ctrl+Space then B in cs and scan the QR with WhatsApp → Linked devices")
@@ -285,6 +289,11 @@ var whatsappCmd = &cobra.Command{
 			if to == "" || file == "" {
 				return fmt.Errorf("usage: cs whatsapp send-file --to <chat> --file <path> [--text caption]")
 			}
+			if jid, _, err := whatsapp.ResolveChat(to); err == nil && caption != "" {
+				if why := whatsapp.SendBlocked(jid, caption); why != "" {
+					return fmt.Errorf("not sent: the caption: %s. Rewrite it, ask the user again, then send", why)
+				}
+			}
 			res, err := whatsapp.QueueFile(to, file, caption, 2*time.Minute+10*time.Second)
 			if err != nil {
 				return err
@@ -364,6 +373,8 @@ var whatsappCmd = &cobra.Command{
 			}
 		case "campaign":
 			return campaignCmd(args[1:])
+		case "facts":
+			return factsCmd(args[1:])
 		case "pause":
 			if len(args) > 1 { // one chat: it gets drafts only from now on
 				return whatsappPauseChat(strings.Join(args[1:], " "))
@@ -520,6 +531,13 @@ var whatsappCmd = &cobra.Command{
 			// unreadable on a phone (user, 13 Dec 14:22). Ask for line breaks.
 			if force, _ := cmd.Flags().GetBool("force"); !force && whatsapp.InlineList(text) {
 				return fmt.Errorf("not sent: several points in one paragraph. Put each point on its own numbered line (1. 2. 3.) with real line breaks, links on their own line, then ask again (--force sends it as is)")
+			}
+			// Customer rules (no call offers, no asking for their login,
+			// never-say words): no --force, the message is rewritten.
+			if jid, _, err := whatsapp.ResolveChat(to); err == nil {
+				if why := whatsapp.SendBlocked(jid, text); why != "" {
+					return fmt.Errorf("not sent: %s. Rewrite it, ask the user again, then send", why)
+				}
 			}
 			// A reply that came in after this session last read the chat:
 			// sending now would answer an older conversation.
@@ -865,4 +883,35 @@ func liveKeys() func() {
 		}
 	}()
 	return func() { stty(strings.TrimSpace(string(saved))) }
+}
+
+// factsCmd is `cs whatsapp facts [add|drop <n>]`: what a code check learned,
+// waiting for an OK before it goes into the project's playbook.
+func factsCmd(args []string) error {
+	if len(args) == 2 && (args[0] == "add" || args[0] == "drop") {
+		n, err := strconv.Atoi(args[1])
+		if err != nil {
+			return fmt.Errorf("cs whatsapp facts %s <number>", args[0])
+		}
+		f, err := whatsapp.DecideFact(n, args[0] == "add")
+		if err != nil {
+			return err
+		}
+		if args[0] == "add" {
+			fmt.Printf("added to %s's playbook: %s\n", filepath.Base(f.Project), f.Fact)
+		} else {
+			fmt.Println("dropped: " + f.Fact)
+		}
+		return nil
+	}
+	f := whatsapp.PendingFacts()
+	if len(f) == 0 {
+		fmt.Println("no facts waiting")
+		return nil
+	}
+	for i, x := range f {
+		fmt.Printf("%d. [%s] %s  (from %s, %s)\n", i+1, filepath.Base(x.Project), x.Fact, x.Chat, x.At.Format("2 Jan 15:04"))
+	}
+	fmt.Println("\ncs whatsapp facts add <n>  puts it in the playbook · drop <n>  throws it away")
+	return nil
 }
