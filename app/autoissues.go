@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -14,7 +15,7 @@ import (
 
 // Auto issue loop. For each project with auto on, every few seconds cs
 // counts its Claude sessions; when fewer than sessionLimit run and the
-// open PR has room (autoMaxPerPR issues), it opens the issue picker on that
+// open PR has room (autoMaxPerPR(project) issues), it opens the issue picker on that
 // project with as many issues ticked as there are free slots (oldest first,
 // never skipped ones). Only on the tab you're on: other tabs show "·N free"
 // and ask when you open them. Enter starts them (the usual
@@ -25,10 +26,26 @@ import (
 // a in the picker switches it off (or back on) for that project.
 
 const (
-	autoMaxPerPR   = 15
 	autoEvery      = 5 * time.Second
 	autoListMaxAge = time.Minute
 )
+
+// autoMaxPerPR: issues one PR of project takes (session-limits.json,
+// user 2026-12-16); the file is read at most every 5 s.
+var perPRCache struct {
+	sync.Mutex
+	l  sessionLimits
+	at time.Time
+}
+
+func autoMaxPerPR(project string) int {
+	perPRCache.Lock()
+	defer perPRCache.Unlock()
+	if time.Since(perPRCache.at) > 5*time.Second {
+		perPRCache.l, perPRCache.at = readSessionLimits(), time.Now()
+	}
+	return perPRCache.l.perPROf(project)
+}
 
 type autoTickMsg struct{}
 
@@ -95,7 +112,7 @@ func (m *home) autoRunning(project string) int {
 // prRoom returns how many more issues the project's PR takes, and the PR
 // (0 when there is none to go to). Which PR is session.ChoosePR's call, made
 // when the list loads; another PR's count never holds the batch back.
-func prRoom(issues []session.Issue) (room, pr int) {
+func prRoom(project string, issues []session.Issue) (room, pr int) {
 	for _, is := range issues {
 		if is.GatherPR > 0 {
 			pr = is.GatherPR
@@ -103,7 +120,7 @@ func prRoom(issues []session.Issue) (room, pr int) {
 		}
 	}
 	if pr == 0 {
-		return autoMaxPerPR, 0
+		return autoMaxPerPR(project), 0
 	}
 	n := 0
 	for _, is := range issues {
@@ -111,7 +128,7 @@ func prRoom(issues []session.Issue) (room, pr int) {
 			n++
 		}
 	}
-	return autoMaxPerPR - n, pr
+	return autoMaxPerPR(project) - n, pr
 }
 
 // prUnclear reports whether human PRs are open but none can be picked: gai
@@ -179,13 +196,13 @@ func (m *home) autoCheck() tea.Cmd {
 			continue
 		}
 		busy, skipped := m.busyIssues(p), readSkipped(p)
-		room, pr := prRoom(issues)
+		room, pr := prRoom(p, issues)
 		room -= joining(issues, busy)
 		if room <= 0 {
 			if key := fmt.Sprint(pr, "full"); m.autoSaid[p] != key && p == m.projectTabs.Active() {
 				m.autoSaid[p] = key
 				cmds = append(cmds, m.handleError(fmt.Errorf("auto: PR #%d of %s has %d issues (the limit): merge it to start more",
-					pr, filepath.Base(p), autoMaxPerPR)))
+					pr, filepath.Base(p), autoMaxPerPR(p))))
 			}
 			continue
 		}
