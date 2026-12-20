@@ -57,7 +57,12 @@ type IssuePicker struct {
 	// Slots: "3 running, 3 free", shown after the limit (picker opened by hand).
 	Slots             string
 	LimitOwn, EditAll bool
-	selected          map[int]bool
+	// PRLimit: issues one PR of this project takes, PRLimitAll the
+	// all-projects number, PRLimitOwn whether the project has its own ([ ]
+	// change it; g switches which one, like +/-).
+	PRLimit, PRLimitAll int
+	PRLimitOwn          bool
+	selected            map[int]bool
 	// Me and Pinned decide whose issues come first (session.Issue.Priority);
 	// the caller saves Pinned.
 	Me     string
@@ -459,6 +464,9 @@ func (p *IssuePicker) Render() string {
 	if p.people.open {
 		b.WriteString(KeyRow("", []Key{{"enter", "show only"}, {"space", "tick several"}, {"p", "pin (always first)"}, {"esc", "back"}}, w-4) + "\n")
 		b.WriteString(p.limitLine() + "\n")
+		if pr := p.prLimitLine(); pr != "" {
+			b.WriteString(pr + "\n")
+		}
 	} else {
 		b.WriteString(KeyRow("", []Key{{"enter", "start"}, {"esc", "cancel"}, {"space", "tick"}, {"x", "skip"}, {"r", "refresh"}, {"1-9", "tick first N"}, {"↑↓", "move"},
 			{"s", other}, {"←→", "project"}, {"o", "open"}, {"a", autoLabel(p.AutoOn)}, {"J/K", "scroll"}}, w-4) + "\n")
@@ -470,6 +478,12 @@ func (p *IssuePicker) Render() string {
 			limit += "   " + KeyRow("", []Key{{"f", p.peopleLabel()}, {"+/-", "change"}, {"g", limitScopeLabel(p.EditAll)}}, rest)
 		}
 		b.WriteString(limit + "\n")
+		if pr := p.prLimitLine(); pr != "" {
+			if rest := w - 4 - lipgloss.Width(pr) - 3; rest > 0 {
+				pr += "   " + KeyRow("", []Key{{"[ ]", "change"}, {"g", limitScopeLabel(p.EditAll)}}, rest)
+			}
+			b.WriteString(pr + "\n")
+		}
 	}
 	if p.Auto != "" {
 		b.WriteString(ipTitleStyle.Render("⟳ Auto: ") + p.Auto + "\n")
@@ -729,4 +743,23 @@ func (p *IssuePicker) Lists(n int) bool {
 		}
 	}
 	return false
+}
+
+// prLimitLine: how many issues one PR takes, worded like limitLine.
+func (p *IssuePicker) prLimitLine() string {
+	if p.PRLimit == 0 {
+		return ""
+	}
+	var line string
+	switch {
+	case p.EditAll && p.PRLimitOwn:
+		line = fmt.Sprintf("%d all projects  (this project: %d)", p.PRLimitAll, p.PRLimit)
+	case p.EditAll:
+		line = fmt.Sprintf("%d all projects", p.PRLimitAll)
+	case p.PRLimitOwn:
+		line = fmt.Sprintf("%d this project  (all projects: %d)", p.PRLimit, p.PRLimitAll)
+	default:
+		line = fmt.Sprintf("%d this project, same as all projects", p.PRLimit)
+	}
+	return ipTitleStyle.Render("Issues per PR: ") + line
 }
