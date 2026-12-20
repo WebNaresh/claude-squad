@@ -391,6 +391,12 @@ func (r *Runner) handleIncoming(cli *whatsmeow.Client, evt *events.Message, text
 		dropLeadDrafts(key, note)
 	}
 	if info.IsFromMe {
+		// You wrote from the phone (cs's own sends are fed by logSent): the
+		// feed names you too, so every reply there says who sent it
+		// (user, 2026-12-18: "i want to know who given reply to them").
+		if _, linked := findLink(ReadLinks(), info, key); linked && strings.TrimSpace(text) != "" && !sentByCS(key, info.ID) {
+			feed("→ [you, phone] %s: %s", chatName(key, nil), clip(text, 200))
+		}
 		return // own messages: never answered
 	}
 	setTyping(key, false, time.Now()) // the message came: they stopped typing (no "paused" is sent)
