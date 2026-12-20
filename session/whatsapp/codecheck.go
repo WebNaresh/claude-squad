@@ -112,7 +112,8 @@ func leadTone(key string) string {
 		return ""
 	}
 	return "This is a sales lead: if the answer is yes, end with one warm, personal line inviting them to try it " +
-		"(\"ek baar try kijiye sir, setup mein main step by step saath rahunga\"), never a list of what is missing.\n"
+		"(\"ek baar try kijiye sir, koi bhi dikkat aaye to mujhe message kijiye, main help karunga\"), never a list of what is missing. " +
+		"Only if that invite is not already in our earlier messages; otherwise end with a question about their problem.\n" + usedPitches(key)
 }
 
 // codeExt: the file types a code check may read: source and docs only.
