@@ -23,7 +23,7 @@ import (
 //
 // Every daemonEvery, for each open project with auto on (not switched off
 // with a in the issue picker): count its Claude sessions; while fewer than
-// sessionLimit run and its open PR has fewer than autoMaxPerPR issues,
+// sessionLimit run and its open PR has fewer than autoMaxPerPR(project) issues,
 // open sessions for the oldest open issues that aren't skipped, in a PR, or
 // already running. Each runs `gai issue` (one at a time across all projects,
 // since gai rewrites the shared PR), and the runner answers gai's questions:
@@ -246,7 +246,7 @@ func RunIssuesDaemon() error {
 			// Includes a PR of yours from the checked-out branch that lists no
 			// issues yet (gai's body can come out without "Closes #…", like
 			// glitchgrab #577): the batch keeps going on it with no branch switch.
-			room, pr := prRoom(issues[p])
+			room, pr := prRoom(p, issues[p])
 			unclear := prUnclear(issues[p])
 			// gai's question is already waiting in a tile: more tiles would
 			// only ask it again.
@@ -257,7 +257,7 @@ func RunIssuesDaemon() error {
 			if room <= 0 {
 				if key := fmt.Sprint(pr, "full"); said[p] != key {
 					said[p] = key
-					logEvent("daemon: %s PR #%d has %d issues (the limit); waiting for it to be merged", filepath.Base(p), pr, autoMaxPerPR)
+					logEvent("daemon: %s PR #%d has %d issues (the limit); waiting for it to be merged", filepath.Base(p), pr, autoMaxPerPR(p))
 				}
 				continue
 			}
@@ -571,7 +571,7 @@ func stepDaemonJob(j *daemonJob, issues []session.Issue) bool {
 				return false
 			}
 			target := 0
-			if room, pr := prRoom(issues); pr > 0 && room > 0 {
+			if room, pr := prRoom(j.project, issues); pr > 0 && room > 0 {
 				target = pr
 			}
 			if keys, ok := prKeys(screen, target); ok {
