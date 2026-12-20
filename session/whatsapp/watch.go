@@ -475,6 +475,9 @@ var typeInto = func(tile, text string) error {
 // only chat = every tile on it; only tile = all of that tile's chats. It
 // returns how many it stopped.
 func Unwatch(chat, tile string) int {
+	if chat != "" {
+		markUnwatched(chat)
+	}
 	n := 0
 	updateWatches(func(w map[string]Watch) {
 		for k, v := range w {
@@ -552,6 +555,7 @@ func dropDraftsAnsweredByUser(chat string, cli *whatsmeow.Client) int {
 // group: every member's messages not meant for another tile) come to the
 // tile from now on, for watchFor. Messages already there count as seen.
 func WatchChat(tile, dir, chat, name string) {
+	clearUnwatched(chat)
 	updateWatches(func(w map[string]Watch) {
 		w[wkey(chat, tile)] = Watch{Chat: chat, Tile: tile, Dir: dir, Name: name, Sent: time.Now(), Seen: newestIncoming(chat),
 			All: strings.HasSuffix(chat, "@"+types.GroupServer)}
