@@ -1,10 +1,12 @@
 package app
 
 import (
+	"claude-squad/session"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
@@ -153,15 +155,44 @@ func TestStripSaysWhyASlotIsEmpty(t *testing.T) {
 		m.progress = loadProgress()
 		return ansi.Strip(m.renderProgress(240))
 	}
-	got := strip(7, autoMaxPerPR)
+	got := strip(7, autoMaxPerPR(""))
 	t.Log(got)
 	if !strings.Contains(got, "7/8 running") || !strings.Contains(got, why) {
 		t.Errorf("free slot, full PR: %q", got)
 	}
-	if got := strip(8, autoMaxPerPR); strings.Contains(got, why) {
+	if got := strip(8, autoMaxPerPR("")); strings.Contains(got, why) {
 		t.Errorf("no free slot: %q", got)
 	}
 	if got := strip(7, 3); strings.Contains(got, why) {
 		t.Errorf("PR has room: %q", got)
+	}
+}
+
+// Issues per PR: all projects, one project's own number, and back to all.
+func TestPerPRLimits(t *testing.T) {
+	var l sessionLimits
+	if l.perPROf("/p/a") != defaultPerPR {
+		t.Fatal("default")
+	}
+	l = l.withPerPR("", true, 10)
+	l = l.withPerPR("/p/a", false, 8)
+	if l.perPROf("/p/a") != 8 || l.perPROf("/p/b") != 10 {
+		t.Errorf("a=%d b=%d", l.perPROf("/p/a"), l.perPROf("/p/b"))
+	}
+	l = l.withPerPR("/p/a", false, 10) // same as all: follows all again
+	if _, own := l.PerPRProjects["/p/a"]; own {
+		t.Error("project equal to all projects should drop its own number")
+	}
+	if l.withPerPR("", true, 500).perPRAll() != maxPerPR || l.withPerPR("", true, 0).perPRAll() != minPerPR {
+		t.Error("clamp")
+	}
+	issues := []session.Issue{{Number: 1, PR: 7, GatherPR: 7}, {Number: 2, PR: 7}}
+	perPRCache.l, perPRCache.at = sessionLimits{PerPR: 10, PerPRProjects: map[string]int{"/p/a": 3}}, time.Now().Add(time.Hour)
+	defer func() { perPRCache.l = sessionLimits{} }()
+	if room, pr := prRoom("/p/a", issues); pr != 7 || room != 1 {
+		t.Errorf("project a: room %d pr %d, want 1", room, pr)
+	}
+	if room, _ := prRoom("/p/b", issues); room != 8 {
+		t.Errorf("project b: room %d, want 8", room)
 	}
 }
