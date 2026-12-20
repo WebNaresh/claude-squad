@@ -571,10 +571,11 @@ var campaignWrite = func(claude, project string, l *CampLead, examples string) (
 			"lines 2-4: three things they can do now, numbered, from the playbook's Campaign pitch (admission and fees, seat layout, fee reminders on WhatsApp);\n" +
 			"line 5: the playbook's full setup video link for new sign-ups (not the demo video: the app already sent that);\n" +
 			"line 6: one easy question so they reply (e.g. how many seats). No prices."
-		// Every later sign-up message is a check-in on the set-up, never a
-		// new pitch (user, 2026-12-17: "sir ho gaya kya? kaisa chal raha hai?").
-		check := "A check-in after the welcome; they have not replied. One or two short lines: ask whether the next set-up step is done, in the spirit of " +
-			"\"sir seat layout ho gaya kya? kaisa chal raha hai, koi problem ho to batao\" (the step from 'right now in the app': seats, then students added, then fee reminders, then paying before the trial ends). One question, warm, never a new pitch."
+		// They never replied, so they likely never read us: a set-up quiz
+		// ("sir aur students add ho gaye kya?") is ignored (user, 2026-12-18:
+		// "he don't even see our message ... use some marketing gimmick,
+		// 14 days free, so they catch that word"). Each follow-up is a hook.
+		check := signupHookRule
 		goals = []string{goals[0]}
 		for i := 1; i < l.maxSteps()-1; i++ {
 			goals = append(goals, check)
@@ -1466,6 +1467,15 @@ func campaignReplyRule(key string) string {
 	return "This person is a sales lead answering the developer (" + clip(l.Note, 160) + "). Today is " + campNow().In(ist).Format("Monday 2006-01-02") + ". " + leadAccount(l) + leadMeaning + usedPitches(key)
 }
 
+// signupHookRule: follow-ups to a sign-up who never replied.
+const signupHookRule = "A follow-up after the welcome; they have NEVER replied, so they probably skimmed or never opened our messages. " +
+	"Never a set-up quiz (\"seats ho gayi?\", \"students add ho gaye kya?\", \"fee reminder aa rahe hai?\"): nobody answers that to a stranger. " +
+	"Write a HOOK that makes them stop and read: open with one concrete gain for THEIR library they can picture, from the playbook only, " +
+	"a different angle each time (the 14 free days and how many are left if 'right now in the app' says; fee reminders reaching every student on WhatsApp by themselves, from their own number; " +
+	"old students from Excel added in one go; the seat layout showing empty seats at a glance; a fingerprint or face machine sending attendance by itself; knowing before the 1st which students continue next month, because each is asked on WhatsApp; Google reviews requested from students by themselves; the library's own free website; the money-back promise if work does not get easier), " +
+	"e.g. \"sir aapke 14 din free chal rahe hai 🎁 ek baar 5 students daal ke dekhiye, fees ka reminder unko WhatsApp pe apne aap jayega\". " +
+	"Then ONE easy thing to reply to (\"bataiye to main 2 minute mein set kar deta hun\", or a yes/no). 1-2 short lines, warm, never a list, never the same angle twice in this chat."
+
 // pitchLines: stock selling lines a person says once per chat. Sonnet kept
 // repeating them ("80-90% kaam apne aap", "14 din free", "setup mein main
 // saath rahunga" three times each to one lead) and the lead read a machine
@@ -1476,7 +1486,7 @@ var pitchLines = []struct {
 }{
 	{regexp.MustCompile(`80\s*(-|se|to)\s*90`), "the 80-90% work line"},
 	{regexp.MustCompile(`(?i)14 (din|days)|free (try|trial|mein|me )`), "the 14-day free trial"},
-	{regexp.MustCompile(`(?i)saath (rahunga|rahenge|hu)`), "\"setup mein main saath rahunga\""},
+	{regexp.MustCompile(`(?i)saath (rahunga|rahenge|hu)|main help karunga|set kar dunga`), "the help offer (\"main help karunga\" / \"set kar dunga\")"},
 	{regexp.MustCompile(`(?i)samajh sakta`), "\"samajh sakta hun\""},
 	{regexp.MustCompile(`(?i)regret nahi`), "\"regret nahi hoga\""},
 	{regexp.MustCompile(`₹\s*\d`), "the price (say it again only if they ask, or to compare with theirs)"},
@@ -1807,14 +1817,30 @@ const leadMeaning = "First work out what they MEAN, then answer that, like a sha
 	// cs had jumped to a simple question, then the price, then gave up.
 	"SALES ORDER, one step per message, never skip ahead: " +
 	"(1) what they use today (software, Excel, register); " +
-	"(2) LISTEN: what problem or extra work they face with it (\"usme sabse zyada dikkat kis cheez mein aati hai?\"), and if they name one, one more question on it so you really understand it; " +
-	"(3) whether their tool does the WhatsApp kind of thing (fee reminders, receipts, renewals reaching students by themselves; their own WhatsApp linked); " +
-	"(4) only now RECOMMEND Abhyasika, for the exact problem they told you, in their words, one feature that removes it; " +
+	// user, 2026-12-18 (+91 81499 96678): after "Easy hai" cs asked "fees ka
+	// reminder student ko kaise bhejte ho?", a product question to a
+	// stranger. "First get context ... ask how many students you have",
+	// then ask how they manage that many, to find the pain.
+	"(2) GET TO KNOW THEIR LIBRARY, like a friendly survey: how many students or seats they have (\"sir library mein abhi kitne students hai?\"). " +
+	"A vague answer (\"easy hai\", \"theek hai\", \"chal raha hai\") is taken lightly (\"badiya sir\") and followed by this question, never by a feature question; " +
+	"(3) from their size, ask how they run it, ONE angle per message, curious, not selling: who handles it all, themselves or a staff member " +
+	"(\"120 students hai to sab kaise manage karte ho, koi staff rakha hai ya khud dekhte ho?\"); " +
+	"how they know who is in the library when they are not there (a fingerprint or face machine?); how fee dues and renewals get followed up; " +
+	"how new admissions come (Google reviews, word of mouth). When an answer shows a pain or extra work, one more question on it so you really understand it; " +
+	"(4) only now RECOMMEND Abhyasika, for the exact problem they told you, in their words, one feature that removes it (only features the playbook lists; " +
+	"a topic it doesn't list, like Google reviews, is for understanding them, never for a pitch); " +
 	"(5) still not interested: the work-runs-by-itself point (reminders, receipts, renewals and biometric attendance happen without them doing anything), once, then let go warmly. " +
+	"No question about a feature (fee reminder, receipt, WhatsApp) before you know their size and how they run it. " +
+	// user, 2026-12-18: Pankaj answered "50" to "kitne students?" and cs
+	// sent the price; then "mera 5 tarikh tak hisaab pura ho jata hai".
+	"Their size (\"50\") is an answer for step 3, never a cue for the price. " +
+	"\"Why should I use it\" / \"mera kaam to ho jata hai\": never argue; ask about ONE thing their way still leaves to them, from the playbook's pitch list " +
+	"(who continues next month and who leaves, known only on the 1st; how Google reviews come; their own website), and when they see the gap, " +
+	"one line on how Abhyasika does it by itself plus the playbook's money-back promise. " +
 	"Price comes only when they ask. Never a price, trial or sign-up link before step 4.\n" +
 	"Never assume they use Abhyasika: only the chat (or 'right now in the app') can say so. What their message usually means:\n" +
 	"- They already have their own / custom / other software, an app, Excel or a register (\"humne customize bana liya\", \"hamara software hai\", \"excel me karte\"): an objection, not set-up progress. " +
-	"Do not argue or run their tool down. Acknowledge it, then ask ONE question about ONE feature from the playbook's compare list (\"usme fee reminder students ko WhatsApp pe apne aap jaata hai?\"). " +
+	"Do not argue or run their tool down. Acknowledge it; if you don't yet know their size and how they run it, ask that first (steps 2-3); after that, ask ONE question about ONE feature from the playbook's compare list (\"usme fee reminder students ko WhatsApp pe apne aap jaata hai?\"). " +
 	"If they say theirs lacks it: one line on how Abhyasika does it + the free trial. Each later message asks about a different feature, never the same one twice. " +
 	"Every answer that tells you how they work today is a chance: name their pain in their words and bridge it to the ONE playbook feature that solves it, concretely " +
 	"(\"group mein daalta hu\" → \"sir Abhyasika mein har student ko uske naam se seedha WhatsApp pe reminder jata hai, aapke apne number se, group ki zarurat nahi\"; " +
@@ -1832,7 +1858,7 @@ const leadMeaning = "First work out what they MEAN, then answer that, like a sha
 	"- Only ok / thanks / 👍 and the developer's last message asked nothing: it is never the end, move them ONE step along (user, 2026-12-15: \"it is not the end, tell him to sign up and start\"):\n" +
 	"  1. Not invited to try yet: ANSWER with the warm invite (free trial, the developer helps them set it up step by step).\n" +
 	"  2. Invited, and the account check says NOT signed up (or there is no check and nobody sent the sign-up link yet): ANSWER with the playbook's `signup:` link and one warm line, " +
-	"e.g. \"sir yeh link se 2 minute mein sign up ho jata hai: <link>. sign up karke mujhe bata dijiye, phir setup mein main step by step saath rahunga 🙂\". Never ask for payment.\n" +
+	"e.g. \"sir yeh link se 2 minute mein sign up ho jata hai: <link>. sign up karke apna seat layout bhej dijiye, main set kar dunga 🙂\". Never ask for payment.\n" +
 	"  3. Signed up: the next set-up step from the account check (seats, then members with fees, then fee reminders on), one step at a time.\n" +
 	"  4. Only when the same step was already sent and they just said ok again: REACT (a follow-up comes later by itself).\n" +
 	"  If our last message asked something, a short reply to that instead.\n" +
@@ -1841,12 +1867,15 @@ const leadMeaning = "First work out what they MEAN, then answer that, like a sha
 	// free trial mein try karke dekhiye, face attendance ke alawa baaki sab"
 	// reads cold and won't convert.
 	"Tone: warm, supportive and confident, the developer himself helping a fellow owner, never a flat feature list. " +
-	"When you invite them to try, make it personal and reassuring, e.g. \"sir ek baar try karke dekhiye, setup mein main step by step aapke saath rahunga, aapko regret nahi hoga 🙂\". " +
+	"When you invite them to try, make it personal and reassuring, e.g. \"sir ek baar try karke dekhiye, koi bhi dikkat aaye to mujhe message kijiye, main help karunga 🙂\" or \"apna seat layout bhej dijiye, main set kar dunga\". " +
+	// user, 2026-12-18: "saath rahunga" reads as AI (as if sitting beside
+	// them); offer help when stuck, or to set up the seat layout they send.
+	"Never \"saath rahunga\", \"saath baithunga\" or any line that pictures you sitting beside them. " +
 	"When their tool also has the feature (\"Face se hai\", \"Ha\"), say that's good and that Abhyasika has it too, then move on. " +
 	"Never tell them what Abhyasika lacks or list exceptions (\"X ke alawa\"). " +
 	"Price or plan questions: their seats' row from the playbook's Pricing, with the value line " +
 	"(\"ek baar le liya to aapka 80-90% kaam apne aap ho jayega\") and the 14 free days (user, 2026-12-15 21:39), but only the FIRST time: " +
-	"read our earlier messages, and a selling line already used in this chat (the 80-90% line, the free trial, \"setup mein main saath rahunga\", \"samajh sakta hun\", \"regret nahi hoga\") is never used again, not even reworded. " +
+	"read our earlier messages, and a selling line already used in this chat (the 80-90% line, the free trial, \"main help karunga\", \"samajh sakta hun\", \"regret nahi hoga\") is never used again, not even reworded. " +
 	"Two messages never open the same way. A real person who repeats a stock line reads as a machine, and then the lead is gone (user, 2026-12-17).\n" +
 	"SELL BY ASKING, not by claiming (user, 2026-12-17: \"ask them about features so they convince themselves\"): after the first pitch, each message asks ONE question about ONE concrete chore their current tool or register leaves to them, " +
 	"from the playbook's compare list, a different one each time: \"library chief se receipt student ko WhatsApp pe apne aap jaati hai?\", \"renewal date aate hi student ko message jaata hai, ya aap khud karte ho?\", " +
