@@ -304,3 +304,29 @@ func TestBookedGrantStartsWhenTileOpens(t *testing.T) {
 		t.Fatal("booking not cancelled by --off")
 	}
 }
+
+// A tile name reused by another conversation must not take the chat back,
+// and unwatch must stick until the next send.
+func TestAdoptSkipsReusedTileAndUnwatched(t *testing.T) {
+	watchHome(t)
+	oldA, oldS := tileAlive, tileSession
+	defer func() { tileAlive, tileSession = oldA, oldS }()
+	tileAlive = func(string) bool { return true }
+	tileSession = func(string) string { return "new-session" }
+	logSent(SentEntry{At: time.Now().Add(-time.Hour), Chat: sagar, Name: "P", Kind: "reaction", Text: "👍", Tile: "cc_cs", Session: "old-session"})
+	if got := adoptFromLog(sagar); got != "" {
+		t.Fatalf("reused tile adopted the chat: %q", got)
+	}
+	tileSession = func(string) string { return "old-session" }
+	if got := adoptFromLog(sagar); got != "cc_cs" {
+		t.Fatalf("same session not adopted: %q", got)
+	}
+	Unwatch(sagar, "")
+	if got := adoptFromLog(sagar); got != "" {
+		t.Fatalf("adopted again after unwatch: %q", got)
+	}
+	logSent(SentEntry{At: time.Now().Add(time.Second), Chat: sagar, Name: "P", Kind: "message", Text: "hi", Tile: "cc_cs", Session: "old-session"})
+	if got := adoptFromLog(sagar); got != "cc_cs" {
+		t.Fatalf("a newer send did not bring it back: %q", got)
+	}
+}
