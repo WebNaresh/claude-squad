@@ -24,7 +24,7 @@ func TestLiveFeed(t *testing.T) {
 	time.Sleep(1500 * time.Millisecond)
 	close(stop)
 	<-done
-	if !strings.Contains(out.String(), "→ Rajan: haan sir  (sent by session cc_ps_3)") {
+	if !strings.Contains(out.String(), "→ [cc_ps_3] Rajan: haan sir") {
 		t.Errorf("followed %q", out.String())
 	}
 }
