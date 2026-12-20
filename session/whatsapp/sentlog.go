@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -35,14 +36,16 @@ func logSent(e SentEntry) {
 	if r := []rune(e.Text); len(r) > 200 {
 		e.Text = string(r[:200]) + "…"
 	}
+	// Who sent it goes first: at the end a long message pushed it past the
+	// window's edge (user, 2026-12-18 08:44: "i want to know who given reply").
 	by := "cs"
 	if e.Tile != "" {
-		by = "session " + e.Tile
+		by = e.Tile
 	}
 	if e.Kind == "reaction" {
-		feed("→ %s: reacted %s (by %s)", e.Name, e.Text, by)
+		feed("→ [%s] %s: reacted %s", by, e.Name, e.Text)
 	} else {
-		feed("→ %s: %s  (sent by %s)", e.Name, e.Text, by)
+		feed("→ [%s] %s: %s", by, e.Name, e.Text)
 	}
 	f, err := os.OpenFile(sentLogPath(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -76,6 +79,61 @@ func SentLog(chat string) []SentEntry {
 // that tile on its own.
 const adoptMaxAge = 7 * 24 * time.Hour
 
+// tileSession: the Claude session id running in tile now, from
+// ~/.claude/sessions/<pid>.json ("" = unknown).
+var tileSession = func(tile string) string {
+	home, _ := os.UserHomeDir()
+	files, _ := filepath.Glob(filepath.Join(home, ".claude", "sessions", "*.json"))
+	for _, f := range files {
+		var d struct {
+			PID       int    `json:"pid"`
+			Tmux      string `json:"tmux"`
+			SessionID string `json:"sessionId"`
+		}
+		b, err := os.ReadFile(f)
+		if err != nil || json.Unmarshal(b, &d) != nil {
+			continue
+		}
+		if strings.SplitN(d.Tmux, ":", 2)[0] != tile || d.PID <= 0 {
+			continue
+		}
+		if p, err := os.FindProcess(d.PID); err != nil || p.Signal(syscall.Signal(0)) != nil {
+			continue
+		}
+		return d.SessionID
+	}
+	return ""
+}
+
+func unwatchedPath() string { return filepath.Join(Dir(), "unwatched.json") }
+
+// unwatchedAt: when the user last ran unwatch on chat.
+func unwatchedAt(chat string) (time.Time, bool) {
+	m := map[string]time.Time{}
+	_ = readJSON(unwatchedPath(), &m)
+	t, ok := m[chat]
+	return t, ok
+}
+
+func markUnwatched(chat string) {
+	m := map[string]time.Time{}
+	_ = readJSON(unwatchedPath(), &m)
+	m[chat] = time.Now()
+	_ = writeJSON(unwatchedPath(), m)
+}
+
+// clearUnwatched: watch is unwatch's opposite, so it lifts the block.
+func clearUnwatched(chat string) {
+	m := map[string]time.Time{}
+	if readJSON(unwatchedPath(), &m) != nil {
+		return
+	}
+	if _, ok := m[chat]; ok {
+		delete(m, chat)
+		_ = writeJSON(unwatchedPath(), m)
+	}
+}
+
 var tileAlive = func(tile string) bool {
 	return exec.Command("tmux", "has-session", "-t", "="+tile).Run() == nil
 }
@@ -98,7 +156,19 @@ func adoptFromLog(chat string) string {
 		if e.Tile == "" {
 			continue
 		}
+		if after, ok := unwatchedAt(chat); ok && !e.At.After(after) {
+			// The user stopped this chat going to tiles: only a newer send
+			// may bring it back.
+			break
+		}
 		if tileAlive(e.Tile) {
+			// Tile names are reused: an open tile with that name may now
+			// run another conversation, which never wrote here (user,
+			// 2026-12-18: a personal chat kept landing in cc_claude-squad
+			// because an earlier cc_claude-squad had reacted there).
+			if s := tileSession(e.Tile); e.Session != "" && s != "" && s != e.Session {
+				continue
+			}
 			pick = i
 			break
 		}
