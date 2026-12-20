@@ -15,6 +15,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -316,6 +318,88 @@ func init() {
 	rootCmd.AddCommand(versionCmd)
 	rootCmd.AddCommand(resetCmd)
 	rootCmd.AddCommand(accountCmd)
+	rootCmd.AddCommand(configCmd)
+}
+
+// configCmd: `cs config issues-per-pr [n] [project]` (user, 2026-12-16:
+// "fix 10 issues instead of 15, and a limit per project"). Saved in
+// session-limits.json next to the session limit (a running cs rewrites
+// config.json from memory); the issue picker changes the same numbers with
+// [ and ].
+var configCmd = &cobra.Command{
+	Use:   "config issues-per-pr [n] [project]",
+	Short: "Show or change how many issues one PR takes (all projects, or one project)",
+	Long: "cs config issues-per-pr                show the numbers\n" +
+		"cs config issues-per-pr 10             all projects take 10 issues per PR\n" +
+		"cs config issues-per-pr 8 practice-stack   only that project (a tab name or a folder)\n" +
+		"cs config issues-per-pr 0 practice-stack   that project follows all projects again\n" +
+		"In cs: N (issues) opens the picker; [ and ] change it, g switches this project / all projects.",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if len(args) == 0 || args[0] != "issues-per-pr" {
+			return cmd.Help()
+		}
+		if len(args) == 1 {
+			all, _ := app.IssuesPerPR("")
+			fmt.Printf("all projects: %d issues per PR\n", all)
+			for _, p := range config.LoadConfig().OpenProjects {
+				if n, own := app.IssuesPerPR(p); own {
+					fmt.Printf("  %s: %d\n", filepath.Base(p), n)
+				}
+			}
+			return nil
+		}
+		n, err := strconv.Atoi(args[1])
+		if err != nil || n < 0 || n > 50 {
+			return fmt.Errorf("give a number from 1 to 50 (0 with a project: follow all projects)")
+		}
+		project := ""
+		if len(args) > 2 {
+			if project, err = findProject(args[2]); err != nil {
+				return err
+			}
+		} else if n == 0 {
+			return fmt.Errorf("0 only with a project name")
+		}
+		if n == 0 {
+			n, _ = app.IssuesPerPR("") // equal to all projects = no own number
+		}
+		if err := app.SetIssuesPerPR(project, n); err != nil {
+			return err
+		}
+		if project == "" {
+			fmt.Printf("all projects: %d issues per PR (projects with their own number keep it)\n", n)
+		} else {
+			got, _ := app.IssuesPerPR(project)
+			fmt.Printf("%s: %d issues per PR\n", filepath.Base(project), got)
+		}
+		fmt.Println("cs picks it up within 5 s; a PR already past it takes no new issues until merged")
+		return nil
+	},
+}
+
+// findProject: an open project tab by folder name, or a folder path.
+func findProject(q string) (string, error) {
+	var hits []string
+	for _, p := range config.LoadConfig().OpenProjects {
+		if p == q || filepath.Base(p) == q {
+			return p, nil
+		}
+		if strings.Contains(strings.ToLower(filepath.Base(p)), strings.ToLower(q)) {
+			hits = append(hits, p)
+		}
+	}
+	if len(hits) == 1 {
+		return hits[0], nil
+	}
+	if abs, err := filepath.Abs(q); err == nil {
+		if fi, err := os.Stat(abs); err == nil && fi.IsDir() {
+			return abs, nil
+		}
+	}
+	if len(hits) > 1 {
+		return "", fmt.Errorf("%q matches %d projects: give the full folder name", q, len(hits))
+	}
+	return "", fmt.Errorf("no open project called %q", q)
 }
 
 func main() {
