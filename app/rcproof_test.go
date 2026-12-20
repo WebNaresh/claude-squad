@@ -243,3 +243,25 @@ func TestContinueAsk(t *testing.T) {
 		t.Error("plain proof ask must stay \"send proof\"")
 	}
 }
+
+// #4032 (2026-12-17): proof paths as a bulleted, wrapped list; the /rc
+// step answered "Done" in a question; a note from another tile after it.
+func TestRCProof4032(t *testing.T) {
+	bullets := "  I still can't attach images here.\n" +
+		"  - /private/tmp/claude-501/-Users-webnaresh-coding-line-practice-stack/9d21356c\n" +
+		"  -0cbc-40d4-a62e-4d522db753bf/scratchpad/cmxpqil5w0001lh08b3e3cpc6.jpg\n" +
+		"  - /private/tmp/claude-501/x/shots/zz-shots-4032.cy.ts/after-1a-h\n" +
+		"  ighlighted.png\n\n  ⚠ Your action:\n  1. Don't push #4032 yet.\n" + rcInput
+	if got := rcProofStep(bullets); got != "rc" {
+		t.Errorf("bulleted wrapped paths: step %q, want rc", got)
+	}
+	answered := "⏺ Answered Claude's questions:\n  ⎿  · Step 1: type /rc in this tile so I can send the before/after images\n     inline. Done? → Done\n     · Step 2: stage #4032 now? → Do it for me\n\n" +
+		"⏺ Running /stage now.\n\n❯ [from practice-stack#3689] Got it, I'll keep your column\n\n⏺ Noted.\n" + rcInput
+	if got := rcProofStep(answered); got != "rc" {
+		t.Errorf("answered /rc question: step %q, want rc", got)
+	}
+	notBullet := "  - /private/tmp/notes.txt\n" + rcInput
+	if got := rcProofStep(notBullet); got != "" {
+		t.Errorf("non-image path: %q", got)
+	}
+}
