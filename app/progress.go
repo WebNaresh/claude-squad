@@ -134,8 +134,8 @@ func (m *home) projectStats(project string) projectStats {
 		return s
 	}
 	s.known = true
-	room, pr := prRoom(issues)
-	s.pr, s.inPR = pr, autoMaxPerPR-room
+	room, pr := prRoom(project, issues)
+	s.pr, s.inPR = pr, autoMaxPerPR(project)-room
 	s.prFull = pr > 0 && room-joining(issues, m.busyIssues(project)) <= 0 &&
 		s.running < sessionLimit(project) && m.autoOn(project)
 	for _, is := range issues {
@@ -167,8 +167,8 @@ func (m *home) renderProgress(width int) string {
 	var parts []string
 	if s.known {
 		if s.pr > 0 {
-			parts = append(parts, progLabel.Render(fmt.Sprintf("PR #%d ", s.pr))+bar(s.inPR, autoMaxPerPR, 15)+" "+
-				progValue.Render(fmt.Sprintf("%d/%d", s.inPR, autoMaxPerPR))+progLabel.Render(" issues"))
+			parts = append(parts, progLabel.Render(fmt.Sprintf("PR #%d ", s.pr))+bar(s.inPR, autoMaxPerPR(project), 15)+" "+
+				progValue.Render(fmt.Sprintf("%d/%d", s.inPR, autoMaxPerPR(project)))+progLabel.Render(" issues"))
 			// The PR's checks, beside its issues: red/green/running without
 			// looking at the bottom bar (which shows the checked-out branch's PR).
 			if pr, ok := m.stripPR(project, s.pr); ok && (pr.State == "" || pr.State == "OPEN") {
@@ -231,18 +231,19 @@ func (m *home) renderProgress(width int) string {
 
 	// All projects: finished today and how full their PRs are.
 	if len(m.projectTabs.Projects()) > 1 {
-		inPR, prs := 0, 0
+		inPR, prs, capPR := 0, 0, 0
 		for _, p := range m.projectTabs.Projects() {
 			if issues, ok := m.issueCache[p]; ok {
-				if room, pr := prRoom(issues); pr > 0 {
-					inPR += autoMaxPerPR - room
+				if room, pr := prRoom(p, issues); pr > 0 {
+					inPR += autoMaxPerPR(p) - room
+					capPR += autoMaxPerPR(p)
 					prs++
 				}
 			}
 		}
 		all := progLabel.Render("   Σ ") + progGood.Render(fmt.Sprint(m.progress.doneOn(today()))) + progLabel.Render(" done today")
 		if prs > 0 {
-			all += progLabel.Render(fmt.Sprintf(" · %d/%d in %d PRs", inPR, prs*autoMaxPerPR, prs))
+			all += progLabel.Render(fmt.Sprintf(" · %d/%d in %d PRs", inPR, capPR, prs))
 		}
 		if ansi.StringWidth(line)+ansi.StringWidth(all) <= width {
 			line += strings.Repeat(" ", width-ansi.StringWidth(line)-ansi.StringWidth(all)) + all
