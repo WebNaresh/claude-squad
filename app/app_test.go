@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
@@ -22,6 +23,8 @@ func TestMain(m *testing.M) {
 	// Initialize the logger before any tests run
 	log.Initialize(false)
 	defer log.Close()
+	// the default per-PR limit, whatever the developer's own config says
+	perPRCache.l, perPRCache.at = sessionLimits{}, time.Now().Add(100*365*24*time.Hour)
 
 	// Run all tests
 	exitCode := m.Run()
