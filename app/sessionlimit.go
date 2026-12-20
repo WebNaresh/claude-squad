@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // How many Claude sessions a project may run. A project's own number wins,
@@ -25,6 +26,69 @@ const (
 type sessionLimits struct {
 	All      int            `json:"all,omitempty"`
 	Projects map[string]int `json:"projects,omitempty"`
+	// PerPR / PerPRProjects: how many issues one PR takes, for all projects
+	// and per project (user, 2026-12-16: "10 instead of 15, and per
+	// project"). Same file, same reasons as the session limit. The picker
+	// sets them with [ and ], `cs config issues-per-pr` from a terminal.
+	PerPR         int            `json:"per_pr,omitempty"`
+	PerPRProjects map[string]int `json:"per_pr_projects,omitempty"`
+}
+
+const (
+	defaultPerPR = 15
+	minPerPR     = 1
+	maxPerPR     = 50
+)
+
+func clampPerPR(n int) int { return min(max(n, minPerPR), maxPerPR) }
+
+func (l sessionLimits) perPRAll() int {
+	if l.PerPR > 0 {
+		return clampPerPR(l.PerPR)
+	}
+	return defaultPerPR
+}
+
+func (l sessionLimits) perPROf(project string) int {
+	if n := l.PerPRProjects[project]; n > 0 {
+		return clampPerPR(n)
+	}
+	return l.perPRAll()
+}
+
+// withPerPR returns the limits with the PR number set to n, for all projects
+// or for project (a project set to the all-projects number follows it again).
+func (l sessionLimits) withPerPR(project string, all bool, n int) sessionLimits {
+	out := l
+	out.PerPRProjects = make(map[string]int, len(l.PerPRProjects))
+	for p, v := range l.PerPRProjects {
+		out.PerPRProjects[p] = v
+	}
+	n = clampPerPR(n)
+	if all {
+		out.PerPR = n
+		return out
+	}
+	if n == out.perPRAll() {
+		delete(out.PerPRProjects, project)
+	} else {
+		out.PerPRProjects[project] = n
+	}
+	return out
+}
+
+// SetIssuesPerPR saves the PR number (project "" = all projects); for
+// `cs config issues-per-pr`.
+func SetIssuesPerPR(project string, n int) error {
+	return readSessionLimits().withPerPR(project, project == "", n).write()
+}
+
+// IssuesPerPR reads it back: the number project runs under, and whether it
+// is the project's own.
+func IssuesPerPR(project string) (n int, own bool) {
+	l := readSessionLimits()
+	_, own = l.PerPRProjects[project]
+	return l.perPROf(project), own
 }
 
 func sessionLimitsFile() string {
@@ -113,6 +177,24 @@ func showLimits(p *ui.IssuePicker) {
 	l := readSessionLimits()
 	_, own := l.Projects[p.Project]
 	p.Limit, p.LimitAll, p.LimitOwn = l.of(p.Project), l.all(), own
+	_, prOwn := l.PerPRProjects[p.Project]
+	p.PRLimit, p.PRLimitAll, p.PRLimitOwn = l.perPROf(p.Project), l.perPRAll(), prOwn
+}
+
+// stepPerPR handles [ and ] in the picker.
+func (m *home) stepPerPR(p *ui.IssuePicker, delta int) error {
+	l := readSessionLimits()
+	n := l.perPROf(p.Project)
+	if p.EditAll {
+		n = l.perPRAll()
+	}
+	if err := l.withPerPR(p.Project, p.EditAll, n+delta).write(); err != nil {
+		return fmt.Errorf("could not save the issues-per-PR limit: %w", err)
+	}
+	showLimits(p)
+	perPRCache.at = time.Time{}
+	logEvent("issues per PR: %s now %d (all projects %d)", filepath.Base(p.Project), p.PRLimit, p.PRLimitAll)
+	return nil
 }
 
 // stepLimit handles +/- in the picker. A failed save changes nothing on
