@@ -950,6 +950,21 @@ Entry format: what the user saw → cause → fix → guard (test or log line) �
 - **Cause:** `projectTiles` listed only issue tiles (`cc_<project>_i<N>`), and Sonnet saw only each tile's title, so a plain tile, or a title like "update-ui-ux-here", could never match. The TELL rule also asked for "exactly this".
 - **Fix:** `projectTiles` lists every tile of the project (`cc_<project>`, `cc_<project>_<n>`, `cc_<project>_i<n>`); when the reply writer labels an ask WORK without a TELL, `matchTile` (`tilework.go`) asks Claude in a separate call, given each tile's task, last ask, changed files (session-peek) and the end of its screen with key-shaped text hidden, which tile is already on it; that call can only return a tile name, kept only if it is an open tile, so screen text never reaches the prompt that writes to the customer (security review). TELL now means "already works on the same screen or feature", which beats a new issue. A chat set to drafts keeps the tile on the draft ("Enter tells cc_practice-stack (already on this work), then sends"); Enter tells it instead of filing. Guards: `TestParsePeek`, `TestTileSuffix`, `TestWorkAskTellsPlainTile`, `TestMatchTileValidates`, `TestRedactSecrets`.
 
+## Campaign asked strangers product questions and set-up quizzes (2026-12-18)
+
+- **Seen:** after an old sign-up answered "Easy hai", cs asked "fees ka reminder student ko kaise bhejte ho?". A new sign-up who never replied got "sir seats ho gayi, fee reminder aa rahe hai?" and then "sir aur students add ho gaye kya?".
+- **Why:** the sales order went straight from "what do you use" to feature questions, and every follow-up to a silent sign-up was a set-up check-in. Neither gets an answer from someone who doesn't know you yet or never read the first message.
+- **Fix:** `leadMeaning` (campaign.go) now gets to know the library first: how many students, then how they run it (staff, knowing who is in when they're away, dues, new admissions), and only then recommends something. Silent sign-ups get `signupHookRule`: one concrete gain per follow-up (14 free days and the days left, reminders that send themselves, Excel import, seat layout, biometric), each a different angle, with one easy thing to reply to. The Abhyasika playbook's order (docs/whatsapp-support.md in abhyaiska) matches.
+- **Then (same day):** Pankaj answered "50" and cs sent the price unasked. A size answer is now never a cue for the price. "Why should I use it" / "mera kaam ho jata hai" gets questions about what his way still leaves to him (who leaves next month, known only on the 1st; Google reviews; his own website). Then comes the feature that does it by itself, plus the money-back promise. All of these are now in the playbook's pitch list, checked against the WhatsApp cron.
+- **Test:** `campaign_discovery_test.go`.
+
+## WhatsApp live feed did not show who sent a reply (2026-12-18)
+
+**Seen:** 08:44, the user could not tell who wrote the 07:34 "ek cheez confirm karni thi…" reply in Income N Filing X PracticeStacks. It came from session `cc_practice-stack_3`; the 08:43 reply came from cs auto-reply.
+**Why:** `logSent` put "(sent by session X)" after the message text. A long message pushed it past the edge of the narrow WhatsApp live window.
+**Fix:** `sentlog.go`: the sender now comes first: `→ [cc_practice-stack_3] Chat: text`, `→ [cs] Chat: text`. Messages you type on the phone in a linked chat now show as `→ [you, phone] Chat: text` (drafts.go `handleIncoming`; cs's own sends are told apart by message ID). Full details are still in `cs whatsapp history <chat>`.
+**Guard:** `TestFeedNamesSenderFirst`, `TestLiveFeed`.
+
 ## A session asked the developer what the WhatsApp customer wanted (2026-12-17)
 
 **Seen:** 17:42, tile #3689 asked Naresh with AskUserQuestion "dropdown or chips?" when Pradip and Shekhar (both on WhatsApp) had asked for different ones. The customer should have been asked.
@@ -997,3 +1012,10 @@ Entry format: what the user saw → cause → fix → guard (test or log line) �
 - **2026-12-16 13:28 (user: "fix 10 issues instead of 15, how can I change it"):** the per-PR limit was a constant (`autoMaxPerPR = 15`). Now `IssuesPerPR` in config (`cs config issues-per-pr <n>`, default 15), read every 5 s by the issue runner, picker and progress bar; set to 10. A PR already past the new limit takes no new issues.
 - **13:32, same day (user: "how do I change it, and a limit per project"):** moved out of config.json (a running cs rewrites it from memory) into `session-limits.json` next to the session limit: `per_pr` (all projects) and `per_pr_projects`. Issue picker (N): new line "Issues per PR: 10 this project (all projects: 15)", `[ ]` change it, `g` switches this project / all projects like `+/-`. Terminal: `cs config issues-per-pr [n] [project]` (0 with a project = follow all projects). Runner, picker, progress bar and Σ total use each project's own number. Guard: `TestPerPRLimits`.
 - **Came back (2026-12-17 08:29, #4032): /rc never typed.** Three gaps: (1) the reply listed its shots as a bulleted list ("- /private/…") whose long paths wrapped onto a next line containing "/", so `unsentImage` matched neither; (2) the /rc step was asked as a question ("Step 1: type /rc… Done?" → Done) and Remote Control never connected; (3) a session-tell note ("❯ [from practice-stack#3689] …") after the ask counted as the user answering. Now bullets are stripped and up to 3 wrapped lines join (`imageExt`), an answered /rc question counts as the ask (`rcAnswered`), and "[from …" notes do not end it. Guard: `TestRCProof4032`.
+
+## Personal chat kept landing in a session that never wrote there (2026-12-18)
+
+- **Seen:** Prajakta's personal chat alerted cc_claude-squad at 11:15 and 16:49, and came back right after `cs whatsapp unwatch`.
+- **Cause:** `adoptFromLog` gives a chat nobody follows to an open tile that wrote there in the last week, matched by tile name only. Tile names are reused: an earlier cc_claude-squad (another Claude session) had reacted there on 14–15 Dec. Unwatch only deleted the watch, so the next message adopted it again.
+- **Fix:** an open tile adopts only when it still runs the Claude session that wrote (`tileSession`, read from `~/.claude/sessions/<pid>.json`; unknown = old behaviour). `Unwatch` with a chat records the time in `unwatched.json`; sends older than that no longer bring the chat back, a newer send does.
+- **Test:** `TestAdoptSkipsReusedTileAndUnwatched` (`session/whatsapp/watch_test.go`).
