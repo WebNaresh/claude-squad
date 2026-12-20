@@ -305,6 +305,15 @@ func (m *home) handleIssuePickerKey(msg tea.KeyMsg) tea.Cmd {
 	case "g":
 		p.EditAll = !p.EditAll
 		return nil
+	case "[", "]":
+		delta := 1
+		if msg.String() == "[" {
+			delta = -1
+		}
+		if err := m.stepPerPR(p, delta); err != nil {
+			return m.handleError(err)
+		}
+		return nil
 	case "+", "=", "-":
 		delta := 1
 		if msg.String() == "-" {
@@ -468,7 +477,7 @@ func (m *home) pickPR(j *issueJob) tea.Cmd {
 		return nil
 	}
 	target := 0
-	if room, pr := prRoom(m.issueCache[j.project]); pr > 0 && room > 0 {
+	if room, pr := prRoom(j.project, m.issueCache[j.project]); pr > 0 && room > 0 {
 		target = pr
 	}
 	j.answered = "pr"
