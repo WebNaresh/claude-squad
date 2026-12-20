@@ -52,7 +52,7 @@ func TestAutoOffersFreeSlotsCappedByPR(t *testing.T) {
 		t.Fatal("no offer with 2 free slots and room in the PR")
 	}
 	if m.issuePicker.TickLimit != 1 {
-		t.Errorf("ticks %d issues, want 1 (PR has 14 of %d)", m.issuePicker.TickLimit, autoMaxPerPR)
+		t.Errorf("ticks %d issues, want 1 (PR has 14 of %d)", m.issuePicker.TickLimit, autoMaxPerPR(""))
 	}
 }
 
@@ -60,7 +60,7 @@ func TestAutoQuietWhenFullOrPRFull(t *testing.T) {
 	if m, _ := autoHome(t, defaultMaxSessions, 0, 5); m.stepAuto() != nil && m.issuePicker != nil {
 		t.Error("offered with all session slots taken")
 	}
-	if m, _ := autoHome(t, 2, autoMaxPerPR, 5); m.stepAuto() != nil && m.issuePicker != nil {
+	if m, _ := autoHome(t, 2, autoMaxPerPR(""), 5); m.stepAuto() != nil && m.issuePicker != nil {
 		t.Error("offered with the PR full")
 	}
 }
@@ -104,16 +104,16 @@ func TestAutoOtherTabGetsBadgeNotPicker(t *testing.T) {
 func TestPRRoomCountsOnlyTheChosenPR(t *testing.T) {
 	issues := []session.Issue{{Number: 1, PR: 766, GatherPR: 779}, {Number: 2, PR: 766, GatherPR: 779},
 		{Number: 3, PR: 779, GatherPR: 779}, {Number: 4, GatherPR: 779}}
-	room, pr := prRoom(issues)
-	if pr != 779 || room != autoMaxPerPR-1 {
-		t.Errorf("prRoom = room %d, PR #%d; want PR #779 with room %d", room, pr, autoMaxPerPR-1)
+	room, pr := prRoom("", issues)
+	if pr != 779 || room != autoMaxPerPR("")-1 {
+		t.Errorf("prRoom = room %d, PR #%d; want PR #779 with room %d", room, pr, autoMaxPerPR("")-1)
 	}
 }
 
 // Nothing chosen: no target, so gai's menu gets no keys.
 func TestPRRoomNoChoiceNoTarget(t *testing.T) {
 	issues := []session.Issue{{Number: 1, PR: 766, PRUnclear: true}, {Number: 2, PRUnclear: true}}
-	if room, pr := prRoom(issues); pr != 0 || room != autoMaxPerPR {
+	if room, pr := prRoom("", issues); pr != 0 || room != autoMaxPerPR("") {
 		t.Errorf("prRoom = room %d, PR #%d; want no PR", room, pr)
 	}
 	if !prUnclear(issues) {
@@ -180,7 +180,7 @@ func TestMergedPRIssuesAreTaken(t *testing.T) {
 		{Number: 944, PR: 951, PRMerged: true},
 		{Number: 960},
 	}
-	if room, pr := prRoom(m.issueCache[project]); pr != 0 || room != autoMaxPerPR {
+	if room, pr := prRoom("", m.issueCache[project]); pr != 0 || room != autoMaxPerPR("") {
 		t.Errorf("merged PR counted: room %d PR #%d", room, pr)
 	}
 	m.stepAuto()
@@ -197,7 +197,7 @@ func TestJoiningTakesPRRoom(t *testing.T) {
 		issues = append(issues, session.Issue{Number: n, PR: 2435, GatherPR: 2435})
 	}
 	issues = append(issues, session.Issue{Number: 2414, GatherPR: 2435}, session.Issue{Number: 2415, GatherPR: 2435})
-	room, pr := prRoom(issues)
+	room, pr := prRoom("", issues)
 	if pr != 2435 || room != 1 {
 		t.Fatalf("prRoom = %d, #%d; want 1, #2435", room, pr)
 	}
