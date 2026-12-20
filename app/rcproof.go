@@ -92,15 +92,59 @@ func unsentImage(lines []string, i int) bool {
 		return false
 	}
 	l := strings.Trim(strings.TrimSpace(lines[i]), "`")
+	// a bulleted list of paths ("- /private/tmp/…", #4032 2026-12-17)
+	for _, b := range []string{"- ", "• ", "* "} {
+		l = strings.Trim(strings.TrimPrefix(l, b), "`")
+	}
 	if !strings.HasPrefix(l, "/") || strings.ContainsAny(l, " \t") {
 		return false
 	}
-	if i+1 < len(lines) {
-		if next := strings.Trim(strings.TrimSpace(lines[i+1]), "`"); next != "" && !strings.ContainsAny(next, " \t/") {
-			l += next
+	// Claude wraps a long path: its next lines sit indented under it and
+	// hold no spaces (they may hold slashes: "-0cbc-…/scratchpad/x.jpg").
+	for j := i + 1; j < len(lines) && j <= i+3 && !imageExt(l); j++ {
+		raw := lines[j]
+		next := strings.Trim(strings.TrimSpace(raw), "`")
+		if next == "" || strings.ContainsAny(next, " \t") || strings.HasPrefix(next, "- ") || strings.HasPrefix(next, "/") {
+			break
+		}
+		l += next
+	}
+	return imageExt(l)
+}
+
+// rcAnswered: the /rc step was asked as a question ("Step 1: type /rc in
+// this tile … Done?") and answered Done or "Do it for me": the answer says
+// nothing about Remote Control being on (#4032, 2026-12-17: answered Done,
+// it never connected, cs typed nothing).
+func rcAnswered(lines []string, i int) bool {
+	l := strings.ToLower(lines[i])
+	if !strings.Contains(l, "/rc") && !strings.Contains(l, "/remote-control") {
+		return false
+	}
+	head := false
+	for k := i; k >= 0 && k >= i-6; k-- {
+		if strings.Contains(lines[k], "Answered Claude's questions") || strings.Contains(lines[k], "User answered Claude's questions") {
+			head = true
+			break
 		}
 	}
-	l = strings.ToLower(strings.TrimRight(l, ".,;:)"))
+	if !head {
+		return false
+	}
+	for j := i; j < len(lines) && j <= i+3; j++ {
+		t := strings.ToLower(lines[j])
+		if strings.Contains(t, "→ done") || strings.Contains(t, "→ do it for me") || strings.Contains(t, "→ yes") {
+			return true
+		}
+		if j > i && strings.Contains(t, "·") {
+			break // the next question
+		}
+	}
+	return false
+}
+
+func imageExt(l string) bool {
+	l = strings.ToLower(strings.TrimRight(l, ".,;:)`"))
 	for _, ext := range []string{".png", ".jpg", ".jpeg", ".gif", ".webp"} {
 		if strings.HasSuffix(l, ext) {
 			return true
@@ -140,6 +184,9 @@ func rcProofStep(screen string) string {
 			if strings.HasPrefix(sent, "/") {
 				continue // another command, not a message to Claude
 			}
+			if strings.HasPrefix(sent, "[from ") {
+				continue // a note from another tile (session-tell), not the user (#4032)
+			}
 			return "" // a message went in after the ask: Claude took it from there
 		}
 		if strings.Contains(l, "/remote-control is active") || strings.Contains(l, "Remote Control connected") ||
@@ -147,7 +194,7 @@ func rcProofStep(screen string) string {
 			active = true
 			continue
 		}
-		if rcProofAsk(lines, i) || unsentImage(lines, i) {
+		if rcProofAsk(lines, i) || unsentImage(lines, i) || rcAnswered(lines, i) {
 			switch {
 			case active:
 				return "proof"
