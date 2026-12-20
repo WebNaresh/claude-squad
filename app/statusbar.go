@@ -210,7 +210,7 @@ func (m *home) refreshStripPR(root string) tea.Cmd {
 	if !ok {
 		return nil
 	}
-	_, number := prRoom(issues)
+	_, number := prRoom(root, issues)
 	if number == 0 {
 		return nil
 	}
@@ -584,7 +584,7 @@ func (m *home) refreshTabChecks() tea.Cmd {
 			continue
 		}
 		m.tabChecksAt[root] = time.Now()
-		_, number := prRoom(m.issueCache[root])
+		_, number := prRoom(root, m.issueCache[root])
 		cmds = append(cmds, func() tea.Msg {
 			var pr git.PullRequest
 			var ok, failed bool
