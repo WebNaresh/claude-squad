@@ -40,7 +40,7 @@ var whatsappCmd = &cobra.Command{
 		"watching: chats whose replies go to a Claude tile. unwatch <name|number>: stop that (no name, inside a tile: all of its chats).\n" +
 		"calendar [connect|disconnect|status|task <name> <number> <what>]: where call tasks go. Replies never promise a call; only when a customer is still stuck after the guide (last option) cs books a 30-min \"Call <name>\" at your next free slot and tells the customer no time. connect = your Google Calendar (cs adds it there); always also a message to your own WhatsApp with an add-to-calendar link.\n" +
 		"facts [add|drop <n>]: what a code check learned (after a \"check karke batata hun\" reply), waiting for your OK before it goes into the project's playbook.\n" +
-		"pause [chat] / resume [chat]: stop every automatic message at once (auto-replies and campaign; drafts still wait for you), or with a chat name only that chat (drafts only for it). resume puts back what was on.\n" +
+		"pause [chat] / resume [chat]: stop every automatic message at once (auto-replies, campaign and Sonnet drafts, so no Claude usage), or with a chat name only that chat (drafts only for it). resume puts back what was on.\n" +
 		"campaign [on|signups|off|now|welcome <number> <name> [library]|preview [n] [number]|import <file.csv> [project]|stop|resume <number>|list]: marketing follow-up that SENDS on its own once on (default off; signups = only new sign-ups get a personal welcome the moment the playbook `signup-alert:` alert arrives, then follow-ups): people who sent the playbook's `enquiry:` text, plus imported numbers (CSV phone,name,status,note; status paid or skip: <why> = never message), get up to 4 messages days apart, 10:00-19:30 IST, 10 new people and 20 messages a day; stops when they reply (auto-reply takes over), say stop, or are imported as paid. preview writes the next messages without sending. learn = the weekly pitch review now: sales points with positive answers go first in the playbook, points tried 6+ times with none are deleted.\n" +
 		"leads [on|off|now]: lead follow-up: a chat about a project that went quiet 3+ days gets a nudge as a draft (never sent on its own); now = look today instead of at the next hourly check. No argument: the switch and the last week's follow-ups.\n" +
 		"link <chat> <project> [auto|draft|off]: tie a chat to a project so cs answers it (auto = simple answers go out; draft = always ask); project \"-\" unlinks.\n" +
@@ -394,7 +394,7 @@ var whatsappCmd = &cobra.Command{
 			if err := whatsapp.PauseAll(); err != nil {
 				return err
 			}
-			fmt.Println("paused: no auto-replies and no campaign messages go out; drafts still wait for you. Back on: cs whatsapp resume")
+			fmt.Println("paused: no auto-replies and no campaign messages go out, and no Sonnet drafts are written (no Claude usage). Back on: cs whatsapp resume")
 			return nil
 		case "resume":
 			if len(args) > 1 {
