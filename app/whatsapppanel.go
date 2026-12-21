@@ -461,7 +461,11 @@ func (m *home) renderWhatsAppLinked(st whatsapp.Status) []string {
 		waDim.Render(waLeadsLine()),
 		// shown, not switched here: the campaign sends to clients on its own
 		waDim.Render(runewidth.Truncate("Campaign: "+whatsapp.CampaignSummary()+" · cs whatsapp campaign", waWidth, "…")),
-		waDim.Render(runewidth.Truncate(waCalendarLine(), waWidth, "…")), ""}
+		waDim.Render(runewidth.Truncate(waCalendarLine(), waWidth, "…"))}
+	if l := whatsapp.PromisesLine(); l != "" { // "message them once it is live" (whenlive.go)
+		rows = append(rows, waDim.Render(runewidth.Truncate(l, waWidth, "…")))
+	}
+	rows = append(rows, "")
 	if p.add != nil {
 		return append(rows, m.renderWhatsAppAdd(p.add)...)
 	}
