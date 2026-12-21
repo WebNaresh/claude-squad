@@ -124,5 +124,5 @@ func (m *home) toggleLiveButton() tea.Cmd {
 		return m.handleError(fmt.Errorf("▶ WhatsApp automatic messages back on (auto-replies and campaign as they were)"))
 	}
 	logEvent("whatsapp: paused from the live tile button")
-	return m.handleError(fmt.Errorf("■ WhatsApp paused: no auto-replies, no campaign messages · drafts still wait for you · ▶ resume auto to restart"))
+	return m.handleError(fmt.Errorf("■ WhatsApp paused: no auto-replies, no campaign, no Sonnet drafts (saves Claude usage) · ▶ resume auto to restart"))
 }
