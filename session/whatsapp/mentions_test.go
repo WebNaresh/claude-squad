@@ -35,6 +35,37 @@ func TestMentionText(t *testing.T) {
 	}
 }
 
+// Two phones of one firm saved under one name (Kolte, 21 Dec 2026): the
+// person being answered gets the tag; with no hint it stays plain text.
+func TestMentionTextSharedName(t *testing.T) {
+	lid := func(u string) types.JID { return types.NewJID(u, types.HiddenUserServer) }
+	members := []member{
+		{jid: lid("465"), names: []string{"Kolte And Associates"}, ids: []string{"465", "919028076388"}},
+		{jid: lid("507"), names: []string{"Kolte And Associates"}, ids: []string{"507", "919028076385"}},
+		{jid: lid("213"), names: []string{"Naresh Bhosale"}, ids: []string{"213", "919370928324"}},
+	}
+	cases := []struct {
+		in     string
+		prefer []string
+		want   string
+		ids    []string
+	}{
+		{"@Kolte And Associates sir", nil, "@Kolte And Associates sir", nil},
+		{"@Kolte And Associates sir", []string{"465"}, "@465 sir", []string{"465@lid"}},
+		{"@Kolte And Associates sir", []string{"919028076385"}, "@507 sir", []string{"507@lid"}},
+		{"@Kolte And Associates sir", []string{"213", "465"}, "@465 sir", []string{"465@lid"}},
+		{"@+91 90280 76388 sir", nil, "@465 sir", []string{"465@lid"}},
+		{"@919028076385 sir", nil, "@507 sir", []string{"507@lid"}},
+		{"@9028076388 sir", nil, "@465 sir", []string{"465@lid"}},
+	}
+	for _, c := range cases {
+		got, ids, _ := mentionText(c.in, members, c.prefer...)
+		if got != c.want || !reflect.DeepEqual(ids, c.ids) {
+			t.Errorf("mentionText(%q, %v) = %q %v, want %q %v", c.in, c.prefer, got, ids, c.want, c.ids)
+		}
+	}
+}
+
 func TestDisplayMentions(t *testing.T) {
 	got := DisplayMentions("hi @15058356715755 and @999999999", map[string]string{"15058356715755": "Siddhi Bhosale"})
 	if got != "hi @Siddhi Bhosale and @999999999" {
