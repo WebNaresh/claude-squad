@@ -199,7 +199,7 @@ var leadScanning atomic.Bool
 // scanLeads drafts follow-ups for quiet leads (Go decides who is due and
 // how many; Claude only says whether it's a lead and writes the text).
 func (r *Runner) scanLeads() {
-	if r.Projects == nil || !LeadsOn() || !leadScanning.CompareAndSwap(false, true) {
+	if r.Projects == nil || !LeadsOn() || !Paused().IsZero() || !leadScanning.CompareAndSwap(false, true) {
 		return
 	}
 	defer leadScanning.Store(false)
