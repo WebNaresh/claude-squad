@@ -109,3 +109,35 @@ func TestFindLinkByLID(t *testing.T) {
 		t.Error("no SenderAlt: not matched by key")
 	}
 }
+
+// TestPausedSkipsSonnet: "■ stop auto" also stops the Sonnet calls, so a
+// paused WhatsApp spends nothing of the Claude plan.
+func TestPausedSkipsSonnet(t *testing.T) {
+	t.Setenv("CLAUDE_SQUAD_HOME", t.TempDir())
+	_ = os.MkdirAll(Dir(), 0o700)
+	called := filepath.Join(t.TempDir(), "called")
+	fake := filepath.Join(t.TempDir(), "claude")
+	_ = os.WriteFile(fake, []byte("#!/bin/sh\ntouch "+called+"\necho NONE\n"), 0o755)
+	if err := PauseAll(); err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{Log: t.Logf, Claude: fake}
+	d := Draft{ID: "p1", Chat: "Client", Message: "hello?", Project: t.TempDir(), At: time.Now(), State: "writing"}
+	addDraft(d)
+	r.writeDraft(d)
+	if _, err := os.Stat(called); err == nil {
+		t.Fatal("Claude was called while paused")
+	}
+	for _, x := range ReadDrafts() {
+		if x.ID == "p1" && x.State != "dropped" {
+			t.Fatalf("draft state %q, want dropped", x.State)
+		}
+	}
+	if err := ResumeAll(); err != nil {
+		t.Fatal(err)
+	}
+	r.writeDraft(Draft{ID: "p2", Chat: "Client", Message: "hello?", Project: t.TempDir(), At: time.Now(), State: "writing"})
+	if _, err := os.Stat(called); err != nil {
+		t.Fatal("Claude not called after resume")
+	}
+}
