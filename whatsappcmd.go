@@ -35,6 +35,7 @@ var whatsappCmd = &cobra.Command{
 		"delete --to <chat> [--id] --confirm: delete your message for everyone.\n" +
 		"send-file --to <chat> --file <path> [--text caption]: send a photo (jpg/png/webp) or any file as a document.\n" +
 		"allow --to <chat> [--hours 12] [--issue <follow-up#>] / allow --off: this tile may message that chat without asking each time (only when the user asked for it in this tile; max 12 h; delete still asks). allowed: list.\n" +
+		"when-live --to <chat> --after <owner/repo#PR> --text <message> [--reply-to <id>] [--auto]: keep \"I'll message you once it is live\" without a GitHub issue: once that PR is merged and deployed to production, cs sends it (--auto, 7:00-22:00) or puts it in the WhatsApp window as a draft. No flags: list. --now: check now. --id <id> --text <new>: change the text. --off --id <id>: cancel.\n" +
 		"history [name|number] [-n 20]: what cs sent there, and from which Claude session (tile, session id, project).\n" +
 		"watching: chats whose replies go to a Claude tile. unwatch <name|number>: stop that (no name, inside a tile: all of its chats).\n" +
 		"calendar [connect|disconnect|status|task <name> <number> <what>]: where call tasks go. Replies never promise a call; only when a customer is still stuck after the guide (last option) cs books a 30-min \"Call <name>\" at your next free slot and tells the customer no time. connect = your Google Calendar (cs adds it there); always also a message to your own WhatsApp with an add-to-calendar link.\n" +
@@ -610,10 +611,12 @@ var whatsappCmd = &cobra.Command{
 			if len(res.Mentioned) > 0 {
 				fmt.Printf("mentioned: %s\n", strings.Join(res.Mentioned, ", "))
 			} else if strings.Contains(text, "@") {
-				fmt.Println("no @mention made: no single group member matched the name after @ (it went as plain text)")
+				fmt.Println("no @mention made: no group member matched the name after @, or two members share it (it went as plain text). Tag by number instead: @+91 90280 76388")
 			}
+		case "when-live":
+			return whenLiveCmd(cmd)
 		default:
-			return fmt.Errorf("unknown: %s (status|chats|read|send|send-file|edit|delete|react|allow|allowed|history|transcribe|watch|watching|unwatch|unlink)", args[0])
+			return fmt.Errorf("unknown: %s (status|chats|read|send|send-file|edit|delete|react|allow|allowed|when-live|history|transcribe|watch|watching|unwatch|unlink)", args[0])
 		}
 		return nil
 	},
@@ -633,6 +636,9 @@ func init() {
 	whatsappCmd.Flags().Int("issue", 0, "allow: book auto-send for this follow-up issue's tile (starts when it opens)")
 	whatsappCmd.Flags().String("file", "", "send-file: the photo or document to send")
 	whatsappCmd.Flags().Bool("confirm", false, "delete: the user said yes (deleting for everyone can't be undone)")
+	whatsappCmd.Flags().String("after", "", "when-live: the PR to wait for: 123, repo#123 or owner/repo#123")
+	whatsappCmd.Flags().Bool("now", false, "when-live: check every waiting promise now instead of within 5 min")
+	whatsappCmd.Flags().Bool("auto", false, "when-live: send on its own once live (else a ready draft in the WhatsApp window)")
 	whatsappCmd.Flags().Bool("force", false, "send: even if new messages arrived since you last read the chat")
 	rootCmd.AddCommand(whatsappCmd)
 }
@@ -956,4 +962,135 @@ func factsCmd(args []string) error {
 	}
 	fmt.Println("\ncs whatsapp facts add <n>  puts it in the playbook · drop <n>  throws it away")
 	return nil
+}
+
+// whenLiveCmd is `cs whatsapp when-live`: book, list or cancel a "message
+// them once it is live" (session/whatsapp/whenlive.go). No GitHub issue.
+func whenLiveCmd(cmd *cobra.Command) error {
+	to, _ := cmd.Flags().GetString("to")
+	text, _ := cmd.Flags().GetString("text")
+	after, _ := cmd.Flags().GetString("after")
+	if off, _ := cmd.Flags().GetBool("off"); off {
+		id, _ := cmd.Flags().GetString("id")
+		if id == "" {
+			return fmt.Errorf("usage: cs whatsapp when-live --off --id <id> (cs whatsapp when-live lists them)")
+		}
+		if err := whatsapp.CancelPromise(id); err != nil {
+			return err
+		}
+		fmt.Println("cancelled: nothing will be sent")
+		return nil
+	}
+	if now, _ := cmd.Flags().GetBool("now"); now {
+		n := whatsapp.CheckNow()
+		fmt.Printf("%d waiting: cs checks GitHub for them within a minute (cs whatsapp live shows what happened)\n", n)
+		return nil
+	}
+	if id, _ := cmd.Flags().GetString("id"); id != "" && text != "" {
+		if whatsapp.TooLong(text) || whatsapp.InlineList(text) {
+			return fmt.Errorf("not changed: too long, or several points in one paragraph")
+		}
+		if err := whatsapp.EditPromise(id, text); err != nil {
+			return err
+		}
+		fmt.Println("changed: that text goes once it is live")
+		return nil
+	}
+	if to == "" && text == "" && after == "" {
+		ps := whatsapp.Promises()
+		if len(ps) == 0 {
+			fmt.Println("no promises booked")
+		}
+		for _, p := range ps {
+			mode := "draft"
+			if p.Auto {
+				mode = "auto"
+			}
+			fmt.Printf("%s  %-9s %s#%d → %s (%s, booked %s)  %q", p.ID, p.State, p.Repo, p.PR, p.Name, mode, p.At.Local().Format("02 Jan 15:04"), p.Text)
+			if p.Note != "" {
+				fmt.Printf("  [%s]", p.Note)
+			}
+			fmt.Println()
+		}
+		return nil
+	}
+	if to == "" || text == "" || after == "" {
+		return fmt.Errorf("usage: cs whatsapp when-live --to <chat> --after <owner/repo#PR> --text <message> [--reply-to <id|latest>] [--auto]")
+	}
+	if whatsapp.TooLong(text) {
+		return fmt.Errorf("not booked: %d characters is more than a person types on WhatsApp (max %d)", len([]rune(text)), whatsapp.MaxHumanLen)
+	}
+	if whatsapp.InlineList(text) {
+		return fmt.Errorf("not booked: several points in one paragraph; put each on its own line")
+	}
+	jid, name, err := whatsapp.ResolveChat(to)
+	if err != nil {
+		return err
+	}
+	if why := whatsapp.SendBlocked(jid, text); why != "" {
+		return fmt.Errorf("not booked: %s", why)
+	}
+	repo, pr, err := parseAfter(after)
+	if err != nil {
+		return err
+	}
+	state, merged, _, err := whatsapp.PRState(repo, pr)
+	if err != nil {
+		return fmt.Errorf("%s#%d is not a pull request cs can read (give the PR, not the issue): %w", repo, pr, err)
+	}
+	if state == "closed" && merged.IsZero() {
+		return fmt.Errorf("%s#%d was closed without merging: it will never go live", repo, pr)
+	}
+	replyID := ""
+	if rt, _ := cmd.Flags().GetString("reply-to"); rt != "" {
+		recs := whatsapp.ReadMessages(jid)
+		for i := len(recs) - 1; i >= 0; i-- {
+			if (rt == "latest" && !recs[i].FromMe) || recs[i].ID == rt {
+				replyID = recs[i].ID
+				break
+			}
+		}
+		if replyID == "" {
+			return fmt.Errorf("no message %q stored in %s (cs whatsapp read %q --ids lists them)", rt, name, to)
+		}
+	}
+	auto, _ := cmd.Flags().GetBool("auto")
+	p, err := whatsapp.AddPromise(whatsapp.Promise{Chat: jid, Name: name, Text: text, ReplyID: replyID,
+		Repo: repo, PR: pr, Auto: auto, Tile: whatsapp.CurrentTile()})
+	if err != nil {
+		return err
+	}
+	how := "puts it in the WhatsApp window as a ready draft (Enter sends)"
+	if auto {
+		how = "sends it on its own (7:00-22:00)"
+	}
+	fmt.Printf("booked %s: once %s#%d is merged and deployed to production, cs %s to %s.\n", p.ID, repo, pr, how, name)
+	fmt.Println("No issue needed; this tile can close. List: cs whatsapp when-live · cancel: cs whatsapp when-live --off --id " + p.ID)
+	return nil
+}
+
+// parseAfter reads 123, #123, repo#123 (same owner as this folder's repo)
+// or owner/repo#123.
+func parseAfter(s string) (string, int, error) {
+	s = strings.TrimSpace(s)
+	repo, num := "", s
+	if i := strings.LastIndex(s, "#"); i >= 0 {
+		repo, num = s[:i], s[i+1:]
+	}
+	n, err := strconv.Atoi(num)
+	if err != nil || n <= 0 {
+		return "", 0, fmt.Errorf("--after %q: give the PR as 123, repo#123 or owner/repo#123", s)
+	}
+	if strings.Contains(repo, "/") {
+		return repo, n, nil
+	}
+	out, err := exec.Command("gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner").Output()
+	here := strings.TrimSpace(string(out))
+	if err != nil || here == "" {
+		return "", 0, fmt.Errorf("--after %q: can't tell this folder's GitHub repo; give owner/repo#%d", s, n)
+	}
+	if repo == "" {
+		return here, n, nil
+	}
+	return here[:strings.Index(here, "/")+1] + repo, n, nil
 }
