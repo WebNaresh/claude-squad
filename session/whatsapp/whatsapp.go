@@ -470,8 +470,9 @@ func (r *Runner) step() {
 		if time.Since(r.limitAt) > time.Minute {
 			r.limitAt = time.Now()
 			go r.retryLimitFailed(time.Now())
-			go r.pauseNudges(time.Now()) // "?" after a pause mid-chat (pausenudge.go)
+			go r.pauseNudges(time.Now())    // "?" after a pause mid-chat (pausenudge.go)
 			go r.morningAnswers(time.Now()) // night messages, answered from 7:00
+			go r.whenLiveTick(time.Now())   // "message them once it is live" (whenlive.go)
 		}
 		if time.Since(r.pitchAt) > time.Hour || fileExists(pitchRequest()) {
 			r.pitchAt = time.Now()
@@ -722,7 +723,7 @@ func (r *Runner) sendQueued(ctx context.Context, cli *whatsmeow.Client) {
 		msg := &waE2E.Message{Conversation: proto.String(m.Text)}
 		var tagged, taggedIDs []string
 		if jid.Server == types.GroupServer && strings.Contains(m.Text, "@") {
-			if text, ids, names := mentionText(m.Text, groupMembers(sctx, cli, jid)); len(ids) > 0 {
+			if text, ids, names := mentionText(m.Text, groupMembers(sctx, cli, jid), r.mentionPrefer(sctx, cli, jid, m)...); len(ids) > 0 {
 				msg = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
 					Text:        proto.String(text),
 					ContextInfo: &waE2E.ContextInfo{MentionedJID: ids},
