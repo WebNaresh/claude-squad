@@ -1021,3 +1021,10 @@ Entry format: what the user saw → cause → fix → guard (test or log line) �
 - **Cause:** `adoptFromLog` gives a chat nobody follows to an open tile that wrote there in the last week, matched by tile name only. Tile names are reused: an earlier cc_claude-squad (another Claude session) had reacted there on 14–15 Dec. Unwatch only deleted the watch, so the next message adopted it again.
 - **Fix:** an open tile adopts only when it still runs the Claude session that wrote (`tileSession`, read from `~/.claude/sessions/<pid>.json`; unknown = old behaviour). `Unwatch` with a chat records the time in `unwatched.json`; sends older than that no longer bring the chat back, a newer send does.
 - **Test:** `TestAdoptSkipsReusedTileAndUnwatched` (`session/whatsapp/watch_test.go`).
+
+## WhatsApp pause still spent Claude usage (2026-12-21)
+
+- **Seen:** after "■ stop auto", the live tile kept showing "Sonnet is reading it … Sonnet answered in 4s: REACT" for every incoming message, while the weekly Claude limit was running out ("even i stop the message does it still use my credit").
+- **Cause:** the pause only stopped sending. Every message still went to Sonnet for a draft (`writeDraft`), and quiet-lead scans still ran.
+- **Fix:** while paused, `writeDraft` skips Sonnet (draft dropped, note "paused: Sonnet skipped", feed line "paused: skipped Sonnet, answer it yourself") `scanLeads` does not run, and the weekly pitch review waits (a by-hand request still runs). Ollama and the reply cache still run (free). The pause toast now says "no Sonnet drafts".
+- **Test:** `TestPausedSkipsSonnet` (`session/whatsapp/drafts_test.go`).
