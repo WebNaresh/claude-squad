@@ -590,12 +590,33 @@ func userRepliedSince(key string, t time.Time) bool {
 	return false
 }
 
+// skipPaused drops the draft when WhatsApp is paused, so no Sonnet call
+// is made; true when it did.
+func (r *Runner) skipPaused(d Draft) bool {
+	if Paused().IsZero() {
+		return false
+	}
+	feed("   %s → paused: skipped Sonnet, answer it yourself", d.Chat)
+	_ = UpdateDraft(d.ID, func(x *Draft) { x.State, x.Note = "dropped", "paused: Sonnet skipped" })
+	r.Log("whatsapp: paused, Sonnet skipped")
+	return true
+}
+
 // writeDraft runs one draft at a time: Sonnet in a project folder is heavy.
 var draftMu sync.Mutex
 
 func (r *Runner) writeDraft(d Draft) {
+	// Paused ("■ stop auto"): no Sonnet call either; it spends the Claude
+	// plan's weekly limit while nothing would be sent (user, 2026-12-21:
+	// "even i stop … does it still use my credit"). The developer answers.
+	if r.skipPaused(d) {
+		return
+	}
 	draftMu.Lock()
 	defer draftMu.Unlock()
+	if r.skipPaused(d) { // paused while it waited behind another draft
+		return
+	}
 	start := time.Now()
 	out, err := writeReply(r.Claude, d)
 	if err == nil && toolTalk(out) {
@@ -613,7 +634,7 @@ func (r *Runner) writeDraft(d Draft) {
 		draftMu.Unlock()
 		sleepUntilAccountChange(claudeRetry[try])
 		draftMu.Lock()
-		if !stillWriting(d.ID) {
+		if !stillWriting(d.ID) || r.skipPaused(d) {
 			return
 		}
 		out, err = writeReply(r.Claude, d)
