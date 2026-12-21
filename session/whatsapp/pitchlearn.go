@@ -66,7 +66,10 @@ func RequestPitchLearn() error { return os.WriteFile(pitchRequest(), nil, 0o600)
 func pitchLearnDue(now time.Time) bool {
 	if fileExists(pitchRequest()) {
 		_ = os.Remove(pitchRequest())
-		return true
+		return true // asked by hand: runs even while paused
+	}
+	if !Paused().IsZero() {
+		return false // paused: the weekly Sonnet review waits for resume
 	}
 	var s pitchState
 	_ = readJSON(pitchPath(), &s)
