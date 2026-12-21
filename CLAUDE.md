@@ -13,6 +13,7 @@ Personal fork of `smtg-ai/claude-squad`: a Go + tmux terminal UI that runs many 
 - `daemon/daemon.go` — background loop (auto-yes today; issue polling goes here).
 - `config/config.go`, `config/state.go` — saved settings and instance state.
 - `session/whatsapp/` — WhatsApp linked device (QR, send, read, drafts), owned by the issue runner; window `app/whatsapppanel.go`, CLI `whatsappcmd.go`; `cs transcribe <file>` (`transcribecmd.go`) is the same voice pipeline for any audio/video, used by every Claude session (`~/.claude/docs/transcription.md`). Why and what's next: `docs/fork-requirements.md` → WhatsApp.
+- `session/whatsapp/whenlive.go` — "message them once it is live" (`cs whatsapp when-live`): sent or drafted when the PR is merged and deployed, no follow-up issue.
 - `session/whatsapp/campaign.go` — marketing follow-up that sends on its own (`cs whatsapp campaign`), off by default; rules in `docs/fork-requirements.md` → WhatsApp "Campaign".
 - `session/whatsapp/calendar.go` — replies never promise a call; a CALL (last option) books a task for the developer (Google Calendar or a WhatsApp add-link). Setup: `docs/google-calendar-connect.md`.
 - `ui/projecttabs.go` — project tab row. `session/external.go` — Claude sessions started outside cs (launcher: `scripts/claude-tmux`, symlinked as `~/.claude-squad/bin/claude`).
