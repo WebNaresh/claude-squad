@@ -225,6 +225,8 @@ type home struct {
 	tabLastUsed map[string]time.Time
 	issueQueue  []queuedIssue
 	issueJob    *issueJob
+	// lanePrepped: copies whose own PR was checked for the next start (siblings.go).
+	lanePrepped map[string]bool
 	// needsSeen holds the sessions known to wait on the user (to spot new
 	// questions); questionJumped the ones focus already moved to once;
 	// lastKey is the time of the last key press or click; lastPick when a
@@ -426,7 +428,7 @@ func newHome(ctx context.Context, program string, autoYes bool) *home {
 			log.WarningLog.Printf("failed to save open projects: %v", err)
 		}
 	}
-	h.projectTabs.SetProjects(appConfig.OpenProjects, appConfig.ActiveProject)
+	h.projectTabs.SetProjects(groupSameRepo(appConfig.OpenProjects), appConfig.ActiveProject)
 	// Before the first frame: a self-update must not redraw a changed row.
 	h.applyQuietTabs(readQuietTabs(appConfig.OpenProjects, nil, appConfig.ProjectAdded, time.Now()))
 	h.list.SetProject(h.projectTabs.Active())
@@ -688,6 +690,8 @@ func (m *home) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, usageTick()
 	case issueTickMsg:
 		return m, m.stepIssues()
+	case laneReadyMsg:
+		return m, m.laneReady(msg)
 	case autoTickMsg:
 		return m, m.stepAuto()
 	case waIssueStartsMsg:
@@ -1797,7 +1801,7 @@ func (m *home) refreshTabs(active string) {
 			tabs = append(tabs, r)
 		}
 	}
-	m.projectTabs.SetProjects(tabs, active)
+	m.projectTabs.SetProjects(groupSameRepo(tabs), active)
 	if active != "" && m.projectTabs.Active() != active {
 		// The active tab was a temporary one whose sessions ended.
 		_ = m.switchProject(m.projectTabs.Active())
