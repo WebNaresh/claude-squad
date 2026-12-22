@@ -140,7 +140,7 @@ func ListOpenIssues(dir string) ([]Issue, error) {
 		m, open, list := openPRIssues(dir)
 		prs <- m
 		openPRs <- open
-		pr, unclear := ChoosePR(list, ghLogin(dir), checkedOutBranch(dir))
+		pr, unclear := ChoosePR(list, ghLogin(dir), checkedOutBranch(dir), siblingBranches(dir))
 		gather <- prChoice{pr, unclear}
 	}()
 	cmd := GhCmd(dir, "issue", "list", "--state", "open", "--limit", issueListLimit,
@@ -405,10 +405,14 @@ type prChoice struct {
 //
 // Anything else is pr 0 with unclear true when human PRs are open: nobody can
 // tell, so gai's question stays for the user. An unknown login never matches.
-func ChoosePR(open []PRInfo, login, branch string) (pr int, unclear bool) {
+//
+// elsewhere: branches checked out in another folder of the same repo
+// (siblings.go). Their PRs are that folder's lane, never this one's, unless
+// this folder is on the same branch (then it is the same lane).
+func ChoosePR(open []PRInfo, login, branch string, elsewhere map[string]bool) (pr int, unclear bool) {
 	var human []PRInfo
 	for _, p := range open {
-		if !p.Bot {
+		if !p.Bot && (!elsewhere[p.Head] || p.Head == branch) {
 			human = append(human, p)
 		}
 	}
