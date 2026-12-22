@@ -29,7 +29,7 @@ func TestChoosePR(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			pr, unclear := ChoosePR(c.open, c.login, c.branch)
+			pr, unclear := ChoosePR(c.open, c.login, c.branch, nil)
 			if pr != c.pr || unclear != c.unclear {
 				t.Errorf("ChoosePR = %d, %v; want %d, %v", pr, unclear, c.pr, c.unclear)
 			}
