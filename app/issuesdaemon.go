@@ -151,6 +151,11 @@ func RunIssuesDaemon() error {
 				session.CloseQueuedIssue(next.project, next.issue.Number)
 				continue
 			}
+			if err := prepareLane(next.project, config.LoadConfig().OpenProjects); err != nil {
+				logEvent("daemon: not starting #%d in %s yet: %v", next.issue.Number, filepath.Base(next.project), err)
+				session.CloseQueuedIssue(next.project, next.issue.Number)
+				continue
+			}
 			name, err := session.StartIssueSession(next.project, next.issue)
 			if err != nil {
 				logEvent("daemon: could not start #%d in %s: %v", next.issue.Number, filepath.Base(next.project), err)
@@ -220,6 +225,23 @@ func RunIssuesDaemon() error {
 					running++
 				}
 			}
+			own := make(map[int]bool, len(busy)) // joining counts this folder's only
+			for n := range busy {
+				own[n] = true
+			}
+			siblingIssueBusy(p, sessions, busy) // a copy's issues are busy here too (siblings.go)
+			if shared := session.SharedBranch(p) != ""; shared {
+				if why := laneBlocked(p, cfg.OpenProjects, running); why != "" {
+					if key := "lane " + why; said[p] != key {
+						said[p] = key
+						logEvent("daemon: %s: not starting issues: %s", filepath.Base(p), why)
+					}
+					continue
+				} else if session.SharedBranch(p) == "" {
+					issuesAt[p] = time.Time{} // moved: its list still names the other copy's PR
+					continue
+				}
+			}
 			limit := sessionLimit(p)
 			free := limit - running
 			if free <= 0 {
@@ -253,7 +275,7 @@ func RunIssuesDaemon() error {
 			if unclear && time.Since(prAsked[p]) < gaiRetryAfter {
 				continue
 			}
-			room -= joining(issues[p], busy)
+			room -= joining(issues[p], own)
 			if room <= 0 {
 				if key := fmt.Sprint(pr, "full"); said[p] != key {
 					said[p] = key
@@ -574,9 +596,13 @@ func stepDaemonJob(j *daemonJob, issues []session.Issue) bool {
 			if room, pr := prRoom(j.project, issues); pr > 0 && room > 0 {
 				target = pr
 			}
-			if keys, ok := prKeys(screen, target); ok {
+			keys, ok := prKeys(screen, target)
+			if !ok && target == 0 {
+				keys, ok = lanePRKeys(screen, j.project) // a copy: its own PR or a new one
+			}
+			if ok {
 				_ = session.SendKeys(j.name, keys...)
-				logEvent("daemon: #%d picked PR #%d", j.issue.Number, target)
+				logEvent("daemon: #%d picked %s", j.issue.Number, pickedLabel(target, j.project))
 			} else {
 				logEvent("daemon: #%d gai asks which PR; none of this project's in its list, left in its tile", j.issue.Number)
 				prAsked[j.project] = time.Now()
@@ -587,6 +613,8 @@ func stepDaemonJob(j *daemonJob, issues []session.Issue) bool {
 		j.answered = line
 		if strings.Contains(line, "Rewrite the PR title and body") && j.more {
 			_ = session.PressKeys(j.name, "n")
+		} else if note := siblingNote(j.project); note != "" && strings.HasPrefix(line, "Extra instructions for Claude") {
+			_ = session.PressKeys(j.name, note) // a copy: stay in this folder
 		} else {
 			_ = session.PressEnter(j.name)
 		}
