@@ -234,6 +234,13 @@ type cachedIssue struct {
 
 // busyIssues returns the issue numbers that already have a session in project.
 func (m *home) busyIssues(project string) map[int]bool {
+	busy := m.ownBusyIssues(project)
+	siblingIssueBusy(project, m.list.ExternalSessions(), busy) // a copy's issues (siblings.go)
+	return busy
+}
+
+// ownBusyIssues: busyIssues of this folder alone, without its copies'.
+func (m *home) ownBusyIssues(project string) map[int]bool {
 	busy := map[int]bool{}
 	for _, e := range m.list.ExternalSessions() {
 		if n := session.IssueNumberOf(e.Name); n > 0 && m.projectOf(e.Path) == project {
@@ -375,6 +382,16 @@ func (m *home) stepIssues() tea.Cmd {
 			return nil
 		}
 		next := m.issueQueue[0]
+		if len(session.RepoSiblings(next.project)) > 0 && !m.lanePrepped[next.project] {
+			// A copy: its own PR first, off the screen's thread (gai pushes).
+			if m.lanePrepped == nil {
+				m.lanePrepped = map[string]bool{}
+			}
+			m.lanePrepped[next.project] = true
+			open := m.appConfig.OpenProjects
+			return func() tea.Msg { return laneReadyMsg{next.project, prepareLane(next.project, open)} }
+		}
+		delete(m.lanePrepped, next.project)
 		m.issueQueue = m.issueQueue[1:]
 		logEvent("issue queue: starting #%d in %s", next.issue.Number, filepath.Base(next.project))
 		name, err := session.StartIssueSession(next.project, next.issue)
@@ -411,6 +428,9 @@ func (m *home) stepIssues() tea.Cmd {
 		if strings.Contains(line, "Rewrite the PR title and body") && m.moreQueuedIn(j.project) {
 			logEvent("issue queue: #%d answered n to %q (a later issue rewrites the PR)", j.issue.Number, line)
 			_ = session.PressKeys(j.name, "n")
+		} else if note := siblingNote(j.project); note != "" && strings.HasPrefix(line, "Extra instructions for Claude") {
+			logEvent("issue queue: #%d told Claude to stay in this copy's folder", j.issue.Number)
+			_ = session.PressKeys(j.name, note)
 		} else {
 			logEvent("issue queue: #%d answered Enter to %q", j.issue.Number, line)
 			_ = session.PressEnter(j.name)
@@ -482,12 +502,15 @@ func (m *home) pickPR(j *issueJob) tea.Cmd {
 	}
 	j.answered = "pr"
 	keys, ok := prKeys(screen, target)
+	if !ok && target == 0 {
+		keys, ok = lanePRKeys(screen, j.project) // a copy: its own PR or a new one
+	}
 	if !ok {
 		logEvent("issue queue: #%d gai asks which PR; no PR of this project's issues in its list, left to you", j.issue.Number)
 		return m.handleError(fmt.Errorf("issue #%d: gai asks which PR to use; pick one in its tile", j.issue.Number))
 	}
 	_ = session.SendKeys(j.name, keys...)
-	logEvent("issue queue: #%d picked PR #%d in gai's list", j.issue.Number, target)
+	logEvent("issue queue: #%d picked %s in gai's list", j.issue.Number, pickedLabel(target, j.project))
 	return nil
 }
 
