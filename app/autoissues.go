@@ -197,7 +197,7 @@ func (m *home) autoCheck() tea.Cmd {
 		}
 		busy, skipped := m.busyIssues(p), readSkipped(p)
 		room, pr := prRoom(p, issues)
-		room -= joining(issues, busy)
+		room -= joining(issues, m.ownBusyIssues(p))
 		if room <= 0 {
 			if key := fmt.Sprint(pr, "full"); m.autoSaid[p] != key && p == m.projectTabs.Active() {
 				m.autoSaid[p] = key
