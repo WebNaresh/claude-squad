@@ -16,6 +16,7 @@ Personal fork of `smtg-ai/claude-squad`: a Go + tmux terminal UI that runs many 
 - `session/whatsapp/whenlive.go` — "message them once it is live" (`cs whatsapp when-live`): sent or drafted when the PR is merged and deployed, no follow-up issue.
 - `session/whatsapp/campaign.go` — marketing follow-up that sends on its own (`cs whatsapp campaign`), off by default; rules in `docs/fork-requirements.md` → WhatsApp "Campaign".
 - `session/whatsapp/calendar.go` — replies never promise a call; a CALL (last option) books a task for the developer (Google Calendar or a WhatsApp add-link). Setup: `docs/google-calendar-connect.md`.
+- `session/siblings.go`, `app/siblings.go` — copies of one repo opened as two projects ("practice-stack copy"): each its own branch/PR, no shared issues, Claude stays in its folder. Why: `docs/issue-log.md` ("A copied project").
 - `ui/projecttabs.go` — project tab row. `session/external.go` — Claude sessions started outside cs (launcher: `scripts/claude-tmux`, symlinked as `~/.claude-squad/bin/claude`).
 
 ## Build / test
