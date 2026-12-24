@@ -51,6 +51,10 @@ type Config struct {
 	Profiles []Profile `json:"profiles,omitempty"`
 	// OpenProjects are the project tabs shown across the top, in tab order.
 	OpenProjects []string `json:"open_projects,omitempty"`
+	// HiddenProjects are the open projects the user took off the tab row (H in
+	// the ⌃Space R list). They stay in OpenProjects, so their issues and auto
+	// runs go on.
+	HiddenProjects []string `json:"hidden_projects,omitempty"`
 	// ProjectAdded is when each project was last added with "+ add project":
 	// a new tab counts as just used, so it doesn't hide before its first use.
 	ProjectAdded map[string]time.Time `json:"project_added,omitempty"`
