@@ -29,8 +29,8 @@ var (
 
 // ProjectTabs renders the row of open projects across the top of the screen,
 // like editor tabs. ←/→ or a click move between them; "+ add project" on the
-// right opens the folder chooser. Quiet projects stay open but sit behind a
-// "⋯ N more" chip.
+// right opens the folder chooser. Quiet projects and those the user hid stay
+// open but sit behind a "⋯ N more" chip.
 type ProjectTabs struct {
 	projects []string
 	active   int
@@ -40,7 +40,10 @@ type ProjectTabs struct {
 	checks   map[string]TabChecks
 	// quiet projects keep their tab out of the row (see Shown).
 	quiet map[string]bool
-	width int
+	// hidden projects were taken off the row by the user: sessions and issues
+	// don't bring them back, only being the selected tab does.
+	hidden map[string]bool
+	width  int
 	// spans holds each tab's [start, end) column from the last render, and
 	// addStart the column where the "+ add project" button begins.
 	spans    [][2]int
@@ -64,6 +67,12 @@ func (t *ProjectTabs) SetWidth(width int) { t.width = width }
 func (t *ProjectTabs) SetProjects(projects []string, active string) {
 	t.projects = projects
 	t.active = 0
+	for i, p := range projects {
+		if !t.hidden[p] { // active is gone: fall back to a tab the user keeps
+			t.active = i
+			break
+		}
+	}
 	for i, p := range projects {
 		if p == active {
 			t.active = i
@@ -100,11 +109,29 @@ func (t *ProjectTabs) SetCount(project string, n int) { t.counts[project] = n }
 // SetQuiet sets the projects with nothing going on, which leave the row.
 func (t *ProjectTabs) SetQuiet(quiet map[string]bool) { t.quiet = quiet }
 
-// Shown reports whether tab i is in the row. The selected tab and any project
-// with a session are never hidden, so the row follows sessions at once.
-func (t *ProjectTabs) Shown(i int) bool {
+// Unquiet puts a quiet project back in the row until the next SetQuiet.
+func (t *ProjectTabs) Unquiet(project string) { delete(t.quiet, project) }
+
+// SetHidden sets the projects the user hid.
+func (t *ProjectTabs) SetHidden(projects []string) {
+	t.hidden = map[string]bool{}
+	for _, p := range projects {
+		t.hidden[p] = true
+	}
+}
+
+// Shown reports whether tab i is in the row. The selected tab always is; a
+// project the user hid is not. Any other with a session is, so the row follows
+// sessions at once.
+func (t *ProjectTabs) Shown(i int) bool { return i == t.active || t.keepsTab(i) }
+
+// keepsTab reports whether tab i is in the row without being selected.
+func (t *ProjectTabs) keepsTab(i int) bool {
 	p := t.projects[i]
-	return i == t.active || !t.quiet[p] || t.counts[p] > 0 || t.needs[p] > 0 || t.free[p] > 0
+	if t.hidden[p] {
+		return false
+	}
+	return !t.quiet[p] || t.counts[p] > 0 || t.needs[p] > 0 || t.free[p] > 0
 }
 
 // ShownProjects returns the projects in the row, in tab order.
@@ -116,6 +143,17 @@ func (t *ProjectTabs) ShownProjects() []string {
 		}
 	}
 	return out
+}
+
+// AnyTabKept reports whether the row has a tab that isn't there only because
+// it is selected.
+func (t *ProjectTabs) AnyTabKept() bool {
+	for i := range t.projects {
+		if t.keepsTab(i) {
+			return true
+		}
+	}
+	return false
 }
 
 // HiddenProjects returns the projects behind the "⋯ N more" chip.
@@ -261,7 +299,15 @@ func (t *ProjectTabs) String() string {
 
 	more := ""
 	if n := len(t.projects) - len(shown); n > 0 {
-		more = projectTabAddStyle.Render(fmt.Sprintf("⋯ %d more", n))
+		text := fmt.Sprintf("⋯ %d more", n)
+		waiting := 0
+		for _, p := range t.HiddenProjects() {
+			waiting += t.needs[p]
+		}
+		if waiting > 0 { // sessions there wait on the user
+			text += fmt.Sprintf(" ❓%d", waiting)
+		}
+		more = projectTabAddStyle.Render(text)
 	}
 
 	// Keep the active tab on screen when the row is too wide: drop tabs from
