@@ -99,7 +99,7 @@ const (
 	stateCommit
 	// stateIssuePicker is the state when the ⌥N issue picker is displayed.
 	stateIssuePicker
-	// stateTabPicker is the state when the hidden projects list is displayed.
+	// stateTabPicker is the state when the projects list (⌃Space R) is displayed.
 	stateTabPicker
 	// stateWhatsApp is the WhatsApp link window (Ctrl+Space B).
 	stateWhatsApp
@@ -216,7 +216,7 @@ type home struct {
 	// issues' sessions one after another
 	issuePicker *ui.IssuePicker
 	issueCache  map[string][]session.Issue // last issue list per project, shown at once next time
-	// tabPicker lists the hidden projects; quietAt is when quiet tabs were
+	// tabPicker lists the projects; quietAt is when quiet tabs were
 	// last worked out and tabLastUsed when Claude last ran in each project.
 	tabPicker *tabPicker
 	// wa is the WhatsApp window's state (Ctrl+Space B).
@@ -428,6 +428,7 @@ func newHome(ctx context.Context, program string, autoYes bool) *home {
 			log.WarningLog.Printf("failed to save open projects: %v", err)
 		}
 	}
+	h.projectTabs.SetHidden(appConfig.HiddenProjects)
 	h.projectTabs.SetProjects(groupSameRepo(appConfig.OpenProjects), appConfig.ActiveProject)
 	// Before the first frame: a self-update must not redraw a changed row.
 	h.applyQuietTabs(readQuietTabs(appConfig.OpenProjects, nil, appConfig.ProjectAdded, time.Now()))
@@ -472,6 +473,7 @@ func (m *home) updateHandleWindowSizeEvent(msg tea.WindowSizeMsg) {
 	if m.issuePicker != nil {
 		m.issuePicker.SetSize(msg.Width, msg.Height)
 	}
+	m.sizeTabPicker()
 	m.errBox.SetSize(msg.Width, 1) // error box takes 1 row
 
 	m.tabbedWindow.SetSize(tabsWidth, contentHeight)
@@ -906,7 +908,7 @@ func (m *home) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case hit == ui.HitAddProject:
 				return m, chooseProjectCmd
 			case hit == ui.HitMore:
-				return m, m.openTabPicker()
+				return m, m.openTabPicker(true)
 			case hit == ui.HitLeft || hit == ui.HitRight: // "‹ N" / "N ›": the next tab off the row
 				return m, m.switchProject(m.projectTabs.Select(m.projectTabs.ScrollTab(hit)))
 			case hit >= 0:
@@ -1801,6 +1803,7 @@ func (m *home) refreshTabs(active string) {
 			tabs = append(tabs, r)
 		}
 	}
+	m.projectTabs.SetHidden(m.appConfig.HiddenProjects)
 	m.projectTabs.SetProjects(groupSameRepo(tabs), active)
 	if active != "" && m.projectTabs.Active() != active {
 		// The active tab was a temporary one whose sessions ended.
