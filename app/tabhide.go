@@ -112,12 +112,18 @@ func (m *home) applyQuietTabs(msg quietTabsMsg) {
 	m.tabLastUsed = msg.used
 }
 
-// tabPicker is the list behind the "⋯ N more" chip.
+// tabPicker is the list of all projects (⌃Space R, or the "⋯ N more" chip):
+// open one, move its tab, hide or show it.
 type tabPicker struct {
 	projects []string
 	names    []string
-	used     []string
+	status   []string
+	off      []bool // not on the tab row
 	at       int
+	top      int // first project drawn; rows: how many fit (0 = all)
+	rows     int
+	// left is the selected tab, hidden in this list: closing the list leaves it.
+	left string
 }
 
 var (
@@ -129,63 +135,223 @@ var (
 )
 
 // tabPickerFirstRow is the first project row inside the box: border, padding,
-// title, blank line.
-const tabPickerFirstRow = 4
+// title, blank line. tabPickerChrome is every line that isn't a project.
+const (
+	tabPickerFirstRow = 4
+	tabPickerChrome   = 9
+)
+
+// window returns the projects drawn, [from, to), keeping the cursor in it.
+func (p *tabPicker) window() (from, to int) {
+	n := len(p.projects)
+	if p.rows <= 0 || p.rows >= n {
+		return 0, n
+	}
+	p.top = min(max(p.top, p.at-p.rows+1), p.at, n-p.rows)
+	return p.top, p.top + p.rows
+}
 
 func (p *tabPicker) render() string {
-	nameW, usedW := 0, 0
+	nameW, statusW := 0, 0
 	for i := range p.projects {
 		nameW = max(nameW, runewidth.StringWidth(p.names[i]))
-		usedW = max(usedW, runewidth.StringWidth(p.used[i]))
+		statusW = max(statusW, runewidth.StringWidth(p.status[i]))
 	}
-	rows := []string{tabPickerHead.Render("Hidden projects"), ""}
+	from, to := p.window()
+	title := "Projects"
+	if to-from < len(p.projects) {
+		title += fmt.Sprintf(" (%d-%d of %d)", from+1, to, len(p.projects))
+	}
+	rows := []string{tabPickerHead.Render(title), ""}
+	place := 0
 	for i := range p.projects {
+		num := " –"
+		if !p.off[i] {
+			place++
+			num = fmt.Sprintf("%2d", place)
+		}
+		if i < from || i >= to {
+			continue
+		}
 		name := runewidth.FillRight(p.names[i], nameW)
-		used := fmt.Sprintf("%*s", usedW, p.used[i])
-		if i == p.at {
-			rows = append(rows, tabPickerSel.Render(" "+name+"   "+used+" "))
-		} else {
-			rows = append(rows, " "+name+"   "+tabPickerDim.Render(used)+" ")
+		status := runewidth.FillRight(p.status[i], statusW)
+		switch {
+		case i == p.at:
+			rows = append(rows, tabPickerSel.Render(" "+num+"  "+name+"   "+status+" "))
+		case p.off[i]:
+			rows = append(rows, tabPickerDim.Render(" "+num+"  "+name+"   "+status+" "))
+		default:
+			rows = append(rows, " "+num+"  "+name+"   "+tabPickerDim.Render(status)+" ")
 		}
 	}
-	rows = append(rows, "", tabPickerDim.Render("A new issue brings a project back on its own."),
-		tabPickerDim.Render("↑↓ choose · Enter open · Esc close"))
+	rows = append(rows, "", tabPickerDim.Render("– is off the row, behind ⋯ N more; it keeps running. H puts it back."),
+		tabPickerDim.Render("↑↓ choose · ← → move · H hide/show · Enter open · Esc close"))
 	return tabPickerBox.Render(strings.Join(rows, "\n"))
 }
 
-// openTabPicker lists the hidden projects, last used first.
-func (m *home) openTabPicker() tea.Cmd {
-	hidden := m.projectTabs.HiddenProjects()
-	if len(hidden) == 0 {
-		return m.handleError(fmt.Errorf("no hidden projects: every project is on the tab row"))
+// openTabPicker lists every project in tab order. The cursor starts on the
+// first one off the row when the "⋯ N more" chip was clicked, else on the
+// selected tab.
+func (m *home) openTabPicker(fromChip bool) tea.Cmd {
+	if len(m.projectTabs.Projects()) == 0 {
+		return m.handleError(fmt.Errorf("no projects yet: ⌃Space A adds one"))
 	}
-	all := m.projectTabs.Projects()
-	allNames := ui.TabNames(all)
-	p := &tabPicker{}
-	for _, h := range hidden {
-		used := "never used"
-		if t := m.tabLastUsed[h]; !t.IsZero() {
-			used = ago(t)
-		}
-		p.projects = append(p.projects, h)
-		p.names = append(p.names, allNames[indexOf(all, h)])
-		p.used = append(p.used, used)
+	m.tabPicker = &tabPicker{}
+	at := m.projectTabs.Active()
+	if hidden := m.projectTabs.HiddenProjects(); fromChip && len(hidden) > 0 {
+		at = hidden[0]
 	}
-	m.tabPicker = p
+	m.fillTabPicker(at)
 	m.state = stateTabPicker
 	return nil
 }
 
-// pickTab closes the list and, for i >= 0, opens that project. Its tab stays
-// until you leave it.
+// fillTabPicker re-reads the list's rows, with the cursor on project at.
+func (m *home) fillTabPicker(at string) {
+	p := m.tabPicker
+	p.projects = append([]string(nil), m.projectTabs.Projects()...)
+	p.names = ui.TabNames(p.projects)
+	p.status, p.off = make([]string, len(p.projects)), make([]bool, len(p.projects))
+	shown := m.projectTabs.ShownProjects()
+	for i, project := range p.projects {
+		sessions := ""
+		if n := m.list.CountInProject(project) + m.externalCount(project); n == 1 {
+			sessions = "1 session"
+		} else if n > 1 {
+			sessions = fmt.Sprintf("%d sessions", n)
+		}
+		switch {
+		case containsString(m.appConfig.HiddenProjects, project):
+			p.off[i] = true
+			p.status[i] = "hidden by you"
+			if sessions != "" {
+				p.status[i] += " · " + sessions
+			}
+		case !containsString(shown, project):
+			p.off[i] = true
+			p.status[i] = "quiet · never used"
+			if t := m.tabLastUsed[project]; !t.IsZero() {
+				p.status[i] = "quiet · used " + ago(t)
+			}
+		default:
+			p.status[i] = sessions
+		}
+	}
+	p.at = max(0, indexOf(p.projects, at))
+	m.sizeTabPicker()
+}
+
+// sizeTabPicker fits the open list to the window; a longer one scrolls.
+func (m *home) sizeTabPicker() {
+	if m.tabPicker != nil && m.screenHeight > 0 {
+		m.tabPicker.rows = max(3, m.screenHeight-tabPickerChrome)
+	}
+}
+
+// pickTab closes the list and, for i >= 0, opens that project. A hidden one's
+// tab stays until you leave it.
 func (m *home) pickTab(i int) tea.Cmd {
 	p := m.tabPicker
 	m.tabPicker = nil
 	m.state = stateDefault
 	if i < 0 || i >= len(p.projects) {
+		if p.left != "" && p.left == m.projectTabs.Active() {
+			return m.switchProject(m.projectTabs.Next()) // you hid the tab you were on
+		}
 		return nil
 	}
 	return m.switchProject(m.projectTabs.Select(indexOf(m.projectTabs.Projects(), p.projects[i])))
+}
+
+// moveTab moves the chosen project one place left (dir -1) or right (1) on
+// the tab row and saves the order.
+func (m *home) moveTab(dir int) tea.Cmd {
+	project := m.tabPicker.projects[m.tabPicker.at]
+	order := moveProjectTab(m.projectTabs.Projects(), project, dir, session.OriginURL,
+		func(p string) bool { return containsString(m.appConfig.OpenProjects, p) })
+	if order == nil {
+		if !containsString(m.appConfig.OpenProjects, project) {
+			return m.handleError(fmt.Errorf("%s is only here while its session runs; add it with ⌃Space A to move it", m.tabPicker.names[m.tabPicker.at]))
+		}
+		return nil // already first or last
+	}
+	if err := m.appConfig.SetProjectOrder(order); err != nil {
+		return m.handleError(fmt.Errorf("could not save the project order: %w", err))
+	}
+	logEvent("tab order: %v", ui.TabNames(m.appConfig.OpenProjects))
+	m.refreshTabs(m.projectTabs.Active())
+	m.fillTabPicker(project)
+	return nil
+}
+
+// moveProjectTab returns tabs with project moved past its neighbour in dir,
+// or nil when it can't move. Copies of one repo move as one block in their own
+// order: the first of them is the original (laneFirst), and groupSameRepo
+// would pull a split pair together again. Temporary tabs (not saved) stay last.
+func moveProjectTab(tabs []string, project string, dir int, origin func(string) string, saved func(string) bool) []string {
+	type block struct {
+		url   string
+		tabs  []string
+		saved bool
+	}
+	var blocks []block
+	at := -1
+	for _, t := range tabs {
+		url := origin(t)
+		if n := len(blocks); n == 0 || url == "" || blocks[n-1].url != url {
+			blocks = append(blocks, block{url: url})
+		}
+		b := &blocks[len(blocks)-1]
+		b.tabs = append(b.tabs, t)
+		b.saved = b.saved || saved(t)
+		if t == project {
+			at = len(blocks) - 1
+		}
+	}
+	to := at + dir
+	if at < 0 || to < 0 || to >= len(blocks) || !blocks[at].saved || !blocks[to].saved {
+		return nil
+	}
+	blocks[at], blocks[to] = blocks[to], blocks[at]
+	var out []string
+	for _, b := range blocks {
+		out = append(out, b.tabs...)
+	}
+	return out
+}
+
+// toggleTabHidden hides the chosen project, or shows one that is off the row
+// (hidden by you or quiet; a quiet one then stays for tabQuietAfter). The last
+// tab on the row can't be hidden.
+func (m *home) toggleTabHidden() tea.Cmd {
+	p := m.tabPicker
+	project := p.projects[p.at]
+	hide := !p.off[p.at]
+	if hide {
+		m.projectTabs.SetHidden(append(append([]string(nil), m.appConfig.HiddenProjects...), project))
+		if !m.projectTabs.AnyTabKept() {
+			m.projectTabs.SetHidden(m.appConfig.HiddenProjects)
+			return m.handleError(fmt.Errorf("%s is the last project on the row; show another one first", p.names[p.at]))
+		}
+	}
+	err := m.appConfig.SetProjectHidden(project, hide)
+	m.projectTabs.SetHidden(m.appConfig.HiddenProjects)
+	if !hide {
+		m.projectTabs.Unquiet(project)
+		m.quietAt = time.Time{} // a read under way may still call it quiet
+	}
+	if project == m.projectTabs.Active() {
+		p.left = ""
+		if hide {
+			p.left = project
+		}
+	}
+	m.fillTabPicker(project)
+	if err != nil {
+		return m.handleError(fmt.Errorf("could not save hidden projects: %w", err))
+	}
+	logEvent("tab %s: hidden=%v", p.names[p.at], hide)
+	return nil
 }
 
 func (m *home) handleTabPickerKey(msg tea.KeyMsg) tea.Cmd {
@@ -199,6 +365,12 @@ func (m *home) handleTabPickerKey(msg tea.KeyMsg) tea.Cmd {
 		p.at = (p.at - 1 + len(p.projects)) % len(p.projects)
 	case "down", "j":
 		p.at = (p.at + 1) % len(p.projects)
+	case "left", "K", "shift+up", "alt+shift+up":
+		return m.moveTab(-1)
+	case "right", "J", "shift+down", "alt+shift+down":
+		return m.moveTab(1)
+	case "h", "H":
+		return m.toggleTabHidden()
 	case "enter":
 		return m.pickTab(p.at)
 	case "esc", "ctrl+q":
@@ -219,7 +391,8 @@ func (m *home) handleTabPickerMouse(msg tea.MouseMsg) tea.Cmd {
 	if msg.X < left || msg.X >= left+w || msg.Y < top || msg.Y >= top+h {
 		return m.pickTab(-1)
 	}
-	if i := msg.Y - top - tabPickerFirstRow; i >= 0 && i < len(p.projects) {
+	from, to := p.window()
+	if i := from + msg.Y - top - tabPickerFirstRow; i >= from && i < to {
 		return m.pickTab(i)
 	}
 	return nil
