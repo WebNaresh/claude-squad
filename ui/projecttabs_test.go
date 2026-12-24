@@ -114,3 +114,24 @@ func TestProjectTabs_OverflowChips(t *testing.T) {
 	require.Greater(t, tabs.ScrollTab(HitRight), 0)
 	require.LessOrEqual(t, lipgloss.Width(tabs.String()), 110)
 }
+
+// A project the user hid stays off the row whatever happens in it; the chip
+// says when a session there waits on the user.
+func TestProjectTabs_HiddenByUser(t *testing.T) {
+	tabs := NewProjectTabs()
+	tabs.SetWidth(120)
+	tabs.SetHidden([]string{"/c/a", "/c/b"})
+	tabs.SetProjects([]string{"/c/a", "/c/b", "/c/kept"}, "/c/gone")
+	require.Equal(t, "/c/kept", tabs.Active(), "fell back to a hidden tab")
+	tabs.SetCount("/c/a", 2)
+	tabs.SetFree("/c/a", 1)
+	tabs.SetNeeds("/c/b", 1)
+
+	row := ansi.Strip(tabs.String())
+	require.Contains(t, row, "⋯ 2 more ❓1")
+	require.Equal(t, "/c/kept", tabs.Next())
+	tabs.Select(0)
+	require.Contains(t, ansi.Strip(tabs.String()), "a (2)")
+	tabs.SetHidden([]string{"/c/a", "/c/b", "/c/kept"})
+	require.False(t, tabs.AnyTabKept())
+}
