@@ -527,10 +527,12 @@ func (r *Runner) userReplied(chat string, quoted Record, at time.Time) {
 
 // dropDraftsAnsweredByUser: the user answered a chat by hand, so its
 // WhatsApp-window drafts (writing or ready) are dropped, not sent on top.
+// Not a booked "once it is live" message (whenlive.go): an "ok" in the chat
+// does not tell them, and dropping it lost the promise silently.
 func dropDraftsAnsweredByUser(chat string, cli *whatsmeow.Client) int {
 	n := 0
 	for _, d := range ReadDrafts() {
-		if d.State != "writing" && d.State != "ready" {
+		if d.Kind == "PROMISE" || (d.State != "writing" && d.State != "ready") {
 			continue
 		}
 		j, err := types.ParseJID(d.JID)
