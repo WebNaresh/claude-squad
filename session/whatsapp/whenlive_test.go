@@ -1,6 +1,8 @@
 package whatsapp
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -114,18 +116,87 @@ func TestWhenLiveGivesUpAfterAWeek(t *testing.T) {
 	}
 }
 
-// The developer wrote in the chat by hand after promising: cs asks.
-func TestWhenLiveAsksIfDeveloperWroteSince(t *testing.T) {
+// 24 Dec: "stop auto" and an "ok" typed in the chat held booked messages.
+func TestWhenLiveSendsWhilePausedAndAfterTyping(t *testing.T) {
 	sent := fakeLive(t, LiveState{Merged: true, Live: true})
 	p := book(t, true)
 	f := messagesFile(p.Chat)
 	_ = os.MkdirAll(filepath.Dir(f), 0o700)
-	if err := writeJSON(f, []Record{{ID: "m1", At: time.Now().Add(time.Second), FromMe: true, Text: "it's live sir"}}); err != nil {
+	if err := writeJSON(f, []Record{{ID: "m1", At: time.Now().Add(time.Second), FromMe: true, Text: "ok"}}); err != nil {
 		t.Fatal(err)
 	}
+	if err := PauseAll(); err != nil || Paused().IsZero() {
+		t.Fatalf("pause: %v", err)
+	}
 	(&Runner{}).whenLiveTick(time.Now().Add(time.Minute))
-	if len(*sent) != 0 || len(promiseDrafts()) != 1 {
-		t.Fatalf("sent=%d drafts=%d", len(*sent), len(promiseDrafts()))
+	if len(*sent) != 1 || onlyPromise(t).State != "sent" {
+		t.Fatalf("sent=%d state=%s", len(*sent), onlyPromise(t).State)
+	}
+	if Paused().IsZero() {
+		t.Error("sending it ended the pause")
+	}
+}
+
+// Typing in the chat drops an ordinary draft, never a promised one.
+func TestTypingKeepsPromiseDraft(t *testing.T) {
+	fakeLive(t, LiveState{Merged: true, Live: true})
+	p := book(t, false)
+	(&Runner{}).whenLiveTick(time.Now())
+	addDraft(Draft{ID: "d1", JID: p.Chat, Key: p.Chat, State: "ready", At: time.Now()})
+	if n := dropDraftsAnsweredByUser(p.Chat, nil); n != 1 {
+		t.Errorf("dropped %d, want only the ordinary draft", n)
+	}
+	if ds := promiseDrafts(); len(ds) != 1 || ds[0].State != "ready" {
+		t.Errorf("promise draft = %+v", ds)
+	}
+}
+
+// practise_stack #4145: the worker was live 3 minutes before the web app.
+func TestLiveCheckWaitsForVercel(t *testing.T) {
+	old := ghJSON
+	t.Cleanup(func() { ghJSON = old })
+	run := func(newSt, oldSt string) LiveState {
+		t.Helper()
+		ghJSON = func(v any, args ...string) error {
+			u, body := args[1], ""
+			switch {
+			case strings.Contains(u, "/pulls/"):
+				body = `{"state":"closed","merged_at":"2026-12-24T17:12:12Z","merge_commit_sha":"new"}`
+			case strings.Contains(u, "/deployments?"):
+				body = `[{"id":2,"sha":"new","environment":"worker / production","created_at":"2026-12-24T17:12:31Z"},
+					{"id":1,"sha":"old","environment":"worker / production","created_at":"2026-12-24T12:58:38Z"}]`
+			case strings.Contains(u, "/statuses?"):
+				body = `[{"state":"inactive"},{"state":"success"}]` // superseded since
+			case strings.Contains(u, "/compare/"):
+				body = `{"status":"identical"}`
+			case strings.Contains(u, "/commits/new/"):
+				body = `{"statuses":[` + newSt + `]}`
+			case strings.Contains(u, "/commits/old/"):
+				body = `{"statuses":[` + oldSt + `]}`
+			}
+			return json.Unmarshal([]byte(body), v)
+		}
+		ls, err := ghLiveCheck("o/r", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ls
+	}
+	vercel := func(s string) string { return `{"context":"Vercel","state":"` + s + `"}` }
+	worker := `{"context":"filing-worker","state":"success"}`
+	for _, c := range []struct {
+		name, now, before string
+		live              bool
+	}{
+		{"web app built", vercel("success"), vercel("success"), true},
+		{"building", vercel("pending"), vercel("success"), false},
+		{"failed", vercel("failure"), vercel("success"), false},
+		{"not started yet", worker, vercel("success"), false},
+		{"repo without Vercel", worker, worker, true},
+	} {
+		if ls := run(c.now, c.before); ls.Live != c.live {
+			t.Errorf("%s: live=%v (%s)", c.name, ls.Live, ls.Why)
+		}
 	}
 }
 
@@ -141,6 +212,78 @@ func TestWhenLiveCancel(t *testing.T) {
 	}
 	if CancelPromise(p.ID) == nil {
 		t.Error("cancelling twice should fail")
+	}
+}
+
+// Ten worker-only deploys after the merge hid the deploy that made it live.
+func TestLiveCheckManyLaterDeploys(t *testing.T) {
+	old := ghJSON
+	t.Cleanup(func() { ghJSON = old })
+	for _, vercel := range []bool{true, false} {
+		ghJSON = func(v any, args ...string) error {
+			u, body := args[1], ""
+			switch {
+			case strings.Contains(u, "/pulls/"):
+				body = `{"state":"closed","merged_at":"2026-12-22T06:00:00Z","merge_commit_sha":"new"}`
+			case strings.Contains(u, "/deployments?"):
+				for i := 0; i < 12; i++ {
+					body += fmt.Sprintf(`{"id":%d,"sha":"w%d","environment":"worker / production","created_at":"2026-12-22T10:00:00Z"},`, i+10, i)
+				}
+				body = "[" + body + `{"id":1,"sha":"new","environment":"prod-database","created_at":"2026-12-22T06:01:00Z"},
+					{"id":2,"sha":"old","environment":"prod-database","created_at":"2026-12-21T06:01:00Z"}]`
+			case strings.Contains(u, "/statuses?"):
+				body = `[{"state":"success"}]`
+			case strings.Contains(u, "/compare/"):
+				body = `{"status":"ahead"}`
+			case strings.Contains(u, "/commits/old/"), vercel && strings.Contains(u, "/commits/new/"):
+				body = `{"statuses":[{"context":"Vercel","state":"success"}]}`
+			default:
+				body = `{"statuses":[]}`
+			}
+			return json.Unmarshal([]byte(body), v)
+		}
+		if ls, err := ghLiveCheck("o/r", 1); err != nil || ls.Live != vercel {
+			t.Errorf("web built=%v: live=%v (%s) %v", vercel, ls.Live, ls.Why, err)
+		}
+	}
+}
+
+func TestRebookPromise(t *testing.T) {
+	sent := fakeLive(t, LiveState{Merged: true, Live: true})
+	p := book(t, false)
+	if _, err := RebookPromise(p.ID, true); err == nil {
+		t.Error("a waiting promise was booked twice")
+	}
+	(&Runner{}).whenLiveTick(time.Now()) // a ready draft
+	n, err := RebookPromise(p.ID, true)
+	if err != nil || n.ID == p.ID || !n.Auto || n.Text != p.Text {
+		t.Fatalf("rebook: %+v %v", n, err)
+	}
+	if promiseDraftState(p.ID) != "dropped" {
+		t.Error("the old draft can still be sent as well")
+	}
+	if _, err := RebookPromise(p.ID, true); err == nil {
+		t.Error("rebooked twice")
+	}
+	(&Runner{}).whenLiveTick(time.Now())
+	if len(*sent) != 1 {
+		t.Fatalf("sent %d", len(*sent))
+	}
+	if _, err := RebookPromise(n.ID, true); err == nil {
+		t.Error("a sent promise was booked again")
+	}
+	c := book(t, true)
+	if err := CancelPromise(c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RebookPromise(c.ID, false); err != nil {
+		t.Errorf("cancel cannot be undone: %v", err)
+	}
+	d := book(t, false)
+	(&Runner{}).whenLiveTick(time.Now().Add(time.Hour))
+	_ = UpdateDraft("promise-"+d.ID, func(x *Draft) { x.State = "sent" })
+	if _, err := RebookPromise(d.ID, true); err == nil {
+		t.Error("a draft you sent was booked again")
 	}
 }
 
@@ -184,6 +327,10 @@ func TestWhenLiveStuckSendingBecomesDraft(t *testing.T) {
 	(&Runner{}).whenLiveTick(time.Now())
 	if len(*sent) != 0 {
 		t.Error("a send that may have gone was sent again")
+	}
+	_ = UpdateDraft("promise-"+p.ID, func(x *Draft) { x.State = "dropped" })
+	if o := onlyPromise(t).Outcome(); o != "may have gone" {
+		t.Errorf("outcome = %q", o)
 	}
 	if got := onlyPromise(t); got.State != "drafted" || len(promiseDrafts()) != 1 {
 		t.Errorf("state %q, drafts %d; want drafted, 1", got.State, len(promiseDrafts()))
