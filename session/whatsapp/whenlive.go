@@ -7,10 +7,14 @@ package whatsapp
 // up. Now the promising tile runs `cs whatsapp when-live`, and the runner
 // checks every few minutes whether the PR is merged AND its commit is in a
 // successful production deploy. Then it sends the promised text itself
-// (--auto, 7:00-22:00, not while everything automatic is paused) or puts it
-// in the WhatsApp window as a ready draft (Enter sends). A PR closed without
-// merging, or one not live after a week, also becomes a draft: a promise
-// never goes silent.
+// (--auto, 7:00-22:00) or puts it in the WhatsApp window as a ready draft
+// (Enter sends). A PR closed without merging, or one not live after a week,
+// also becomes a draft: a promise never goes silent.
+//
+// The developer booked each of these, so "stop auto" (Paused: auto-replies
+// and the campaign) does not hold them, and neither does typing in the chat
+// meanwhile (user, 24 Dec 2026: "I stopped the auto messaging, not the
+// scheduling feature"). `when-live --off --id` is what stops one.
 
 import (
 	"encoding/json"
@@ -18,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -35,7 +40,7 @@ type Promise struct {
 	Auto    bool      `json:"auto,omitempty"` // send without asking
 	Tile    string    `json:"tile,omitempty"` // who promised
 	At      time.Time `json:"at"`
-	State   string    `json:"state"` // waiting | sending | sent | drafted | cancelled
+	State   string    `json:"state"` // waiting | sending | sent | drafted | cancelled | rebooked
 	Note    string    `json:"note,omitempty"`
 	Checked time.Time `json:"checked,omitempty"`
 	Done    time.Time `json:"done,omitempty"`
@@ -48,6 +53,9 @@ const (
 	liveStuck   = 10 * time.Minute   // "sending" this long: cs died mid-send
 	promiseKeep = 30 * 24 * time.Hour
 )
+
+// stuckNote: cs died mid-send, so nobody knows if it went.
+const stuckNote = "cs stopped while sending this"
 
 var (
 	promiseMu sync.Mutex // the file
@@ -103,6 +111,76 @@ func CancelPromise(id string) error {
 	return err
 }
 
+// promiseDraftState: what became of the draft a promise was turned into
+// ("" when there is none any more).
+func promiseDraftState(id string) string {
+	for _, d := range ReadDrafts() {
+		if d.ID == "promise-"+id {
+			return d.State
+		}
+	}
+	return ""
+}
+
+// Outcome is the promise's state in plain words, following its draft.
+func (p Promise) Outcome() string {
+	if p.State != "drafted" {
+		return p.State
+	}
+	switch promiseDraftState(p.ID) {
+	case "ready":
+		return "draft waiting for you"
+	case "sent":
+		return "sent by you"
+	}
+	if strings.Contains(p.Note, stuckNote) || strings.Contains(p.Note, "taking long") {
+		return "may have gone"
+	}
+	return "not sent"
+}
+
+// RebookPromise books a cancelled or never-sent promise again, as a new one
+// with the same text; auto true also switches it to send on its own. One
+// that was sent is refused, and one is rebooked only once.
+func RebookPromise(id string, auto bool) (Promise, error) {
+	var old Promise
+	why := fmt.Sprintf("no promise %q (cs whatsapp when-live lists them)", id)
+	err := changePromises(func(ps []Promise) []Promise {
+		for i := range ps {
+			if ps[i].ID != id {
+				continue
+			}
+			out := ps[i].Outcome()
+			if ps[i].State != "cancelled" && (ps[i].State != "drafted" || out == "sent by you") {
+				why = fmt.Sprintf("%s is %q: nothing to book again", id, out)
+				continue
+			}
+			old = ps[i]
+			ps[i].State, why = "rebooked", ""
+		}
+		return ps
+	})
+	if err != nil {
+		return Promise{}, err
+	}
+	if why != "" {
+		return Promise{}, errString(why)
+	}
+	if promiseDraftState(id) == "ready" { // or it could go out twice
+		if err := UpdateDraft("promise-"+id, func(x *Draft) { x.State, x.Note = "dropped", "booked again" }); err != nil {
+			setPromise(id, func(x *Promise) { x.State = old.State })
+			return Promise{}, err
+		}
+	}
+	p := old
+	p.Auto, p.Note, p.Checked, p.Done = old.Auto || auto, "", time.Time{}, time.Time{}
+	n, err := AddPromise(p)
+	if err != nil {
+		setPromise(id, func(x *Promise) { x.State = old.State })
+	}
+	return n, err
+}
+
 func setPromise(id string, f func(*Promise)) {
 	_ = changePromises(func(ps []Promise) []Promise {
 		for i := range ps {
@@ -141,7 +219,8 @@ type LiveState struct {
 // liveCheck asks GitHub (a var for tests).
 var liveCheck = ghLiveCheck
 
-func ghJSON(v any, args ...string) error {
+// ghJSON runs gh and reads its JSON (a var for tests).
+var ghJSON = func(v any, args ...string) error {
 	out, err := exec.Command("gh", args...).Output()
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok && len(ee.Stderr) > 0 {
@@ -171,7 +250,9 @@ func PRState(repo string, pr int) (state string, merged time.Time, sha string, e
 // ghLiveCheck: merged, then a production deployment (any environment but a
 // preview: Vercel "Production", Railway "… / production", "prod-database")
 // made after the merge, whose latest status is success and whose commit
-// contains the merge commit. A PR into dev is live once dev reaches main and
+// contains the merge commit. Where Vercel builds the web app, that commit's
+// Vercel status must be success too: a worker or database deploy finishes
+// minutes before the page the client opens. A PR into dev is live once dev reaches main and
 // deploys: the compare covers that.
 func ghLiveCheck(repo string, pr int) (LiveState, error) {
 	state, merged, sha, err := PRState(repo, pr)
@@ -191,21 +272,54 @@ func ghLiveCheck(repo string, pr int) (LiveState, error) {
 	if err := ghJSON(&deps, "api", fmt.Sprintf("repos/%s/deployments?per_page=50", repo)); err != nil {
 		return ls, err
 	}
-	prodSeen := false
+	// The merge's own deploy first, then newest first: worker-only deploys
+	// can come many in a row and would use up the checks below.
+	sort.SliceStable(deps, func(i, j int) bool { return deps[i].Sha == sha && deps[j].Sha != sha })
+	prodSeen, webWait := false, false
 	checked := 0
-	for _, d := range deps { // newest first
+	web := map[string]string{} // commit -> its Vercel state, asked once each
+	webState := func(sha string) string {
+		if _, ok := web[sha]; !ok {
+			web[sha] = vercelState(repo, sha)
+		}
+		return web[sha]
+	}
+	usesVercel := func() bool { // a recent production commit was built by Vercel
+		seen := map[string]bool{}
+		for _, d := range deps {
+			if !prodEnv(d.Environment) || seen[d.Sha] {
+				continue
+			}
+			if len(seen) >= 20 {
+				break
+			}
+			seen[d.Sha] = true
+			if webState(d.Sha) != "" {
+				return true
+			}
+		}
+		return false
+	}
+	for _, d := range deps {
 		if !prodEnv(d.Environment) {
 			continue
 		}
 		prodSeen = true
-		if d.CreatedAt.Before(merged) || checked >= 6 {
+		if d.CreatedAt.Before(merged) || checked >= 10 {
 			continue
 		}
 		checked++
 		var sts []struct {
 			State string `json:"state"`
 		}
-		if ghJSON(&sts, "api", fmt.Sprintf("repos/%s/deployments/%d/statuses?per_page=1", repo, d.ID)) != nil || len(sts) == 0 || sts[0].State != "success" {
+		if ghJSON(&sts, "api", fmt.Sprintf("repos/%s/deployments/%d/statuses?per_page=10", repo, d.ID)) != nil {
+			continue
+		}
+		ok := false
+		for _, s := range sts { // a later deploy turns this one "inactive": it did go live
+			ok = ok || s.State == "success"
+		}
+		if !ok {
 			continue
 		}
 		var cmp struct {
@@ -215,6 +329,12 @@ func ghLiveCheck(repo string, pr int) (LiveState, error) {
 			continue
 		}
 		if cmp.Status == "ahead" || cmp.Status == "identical" {
+			// no status yet counts as not built: Vercel may start only after
+			// the database job, when the worker is already done
+			if st := webState(d.Sha); st != "success" && (st != "" || usesVercel()) {
+				webWait = true
+				continue
+			}
 			ls.Live, ls.Why = true, "deployed to "+d.Environment+" at "+d.CreatedAt.Local().Format("02 Jan 15:04")
 			return ls, nil
 		}
@@ -224,7 +344,36 @@ func ghLiveCheck(repo string, pr int) (LiveState, error) {
 		return ls, nil
 	}
 	ls.Why = "merged, not deployed yet"
+	if webWait {
+		ls.Why = "merged, web app not deployed yet"
+	}
 	return ls, nil
+}
+
+// vercelState is the commit's Vercel status: success, pending, failure,
+// error, "unknown" when GitHub could not be asked, "" when there is none.
+// Several Vercel projects on one repo: all must be success.
+func vercelState(repo, sha string) string {
+	var st struct {
+		Statuses []struct {
+			Context string `json:"context"`
+			State   string `json:"state"`
+		} `json:"statuses"`
+	}
+	if ghJSON(&st, "api", fmt.Sprintf("repos/%s/commits/%s/status?per_page=100", repo, sha)) != nil {
+		return "unknown"
+	}
+	got := ""
+	for _, s := range st.Statuses {
+		if !strings.HasPrefix(s.Context, "Vercel") {
+			continue
+		}
+		if s.State != "success" {
+			return s.State
+		}
+		got = s.State
+	}
+	return got
 }
 
 func prodEnv(env string) bool {
@@ -260,17 +409,6 @@ func findRecord(chat, id string) *Record {
 	return nil
 }
 
-// typedSince: the developer wrote in the chat by hand (phone or WhatsApp
-// Web) after t: they may have told them already, so cs asks instead.
-func typedSince(chat string, t time.Time) bool {
-	for _, r := range ReadMessages(chat) {
-		if r.FromMe && !r.ByCS && r.At.After(t) {
-			return true
-		}
-	}
-	return false
-}
-
 // whenLiveTick runs from the runner's once-a-minute block.
 func (r *Runner) whenLiveTick(now time.Time) {
 	if !liveMu.TryLock() {
@@ -281,7 +419,7 @@ func (r *Runner) whenLiveTick(now time.Time) {
 		if p.State == "sending" && now.Sub(p.Checked) > liveStuck {
 			// cs stopped between claiming and finishing the send: it may or
 			// may not have gone, so the developer checks (never sent twice).
-			promiseDraft(p, "cs stopped while sending this: check the chat before sending again")
+			promiseDraft(p, stuckNote+": check the chat before sending again")
 			continue
 		}
 		if p.State != "waiting" || now.Sub(p.Checked) < liveEvery {
@@ -305,10 +443,8 @@ func (r *Runner) whenLiveTick(now time.Time) {
 			setPromise(p.ID, func(x *Promise) { x.Note = ls.Why })
 		case !p.Auto:
 			promiseDraft(p, pr+" is live ("+ls.Why+"): you said ask before sending")
-		case typedSince(p.Chat, p.At):
-			promiseDraft(p, pr+" is live ("+ls.Why+"), but you wrote in this chat since the promise: check before sending")
-		case !replyHours(now) || !Paused().IsZero():
-			setPromise(p.ID, func(x *Promise) { x.Note = "live; waiting for 7:00-22:00 / the pause to end" })
+		case !replyHours(now):
+			setPromise(p.ID, func(x *Promise) { x.Note = "live; goes out at 7:00" })
 		default:
 			if !claimPromise(p.ID) {
 				continue
