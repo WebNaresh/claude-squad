@@ -38,6 +38,9 @@ type Record struct {
 	Tile string `json:"tile,omitempty"`
 	// For: for an incoming message, the tile it was routed to (watch.go).
 	For string `json:"for,omitempty"`
+	// ToTile: it quotes a message a tile sent, so it is meant for that tile
+	// even when the user wrote in the chat since (watch.go).
+	ToTile bool `json:"to_tile,omitempty"`
 	// RawText: a voice note's whisper text before clean-up; Audio: its file
 	// while kept (3 days). `read --raw` shows them.
 	RawText string `json:"raw_text,omitempty"`
