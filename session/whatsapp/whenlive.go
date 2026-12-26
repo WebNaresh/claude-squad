@@ -7,7 +7,7 @@ package whatsapp
 // up. Now the promising tile runs `cs whatsapp when-live`, and the runner
 // checks every few minutes whether the PR is merged AND its commit is in a
 // successful production deploy. Then it sends the promised text itself
-// (--auto, 7:00-22:00) or puts it in the WhatsApp window as a ready draft
+// (--auto, 10:00-22:00) or puts it in the WhatsApp window as a ready draft
 // (Enter sends). A PR closed without merging, or one not live after a week,
 // also becomes a draft: a promise never goes silent.
 //
@@ -444,7 +444,7 @@ func (r *Runner) whenLiveTick(now time.Time) {
 		case !p.Auto:
 			promiseDraft(p, pr+" is live ("+ls.Why+"): you said ask before sending")
 		case !replyHours(now):
-			setPromise(p.ID, func(x *Promise) { x.Note = "live; goes out at 7:00" })
+			setPromise(p.ID, func(x *Promise) { x.Note = "live; goes out at 10:00" })
 		default:
 			if !claimPromise(p.ID) {
 				continue
