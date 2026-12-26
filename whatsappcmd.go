@@ -379,7 +379,10 @@ var whatsappCmd = &cobra.Command{
 		case "cache":
 			return cacheCmd(args[1:])
 		case "ollama":
-			fmt.Println("Ollama reply gate:", whatsapp.OllamaStats())
+			if whatsapp.CloudflareSet() {
+				fmt.Println("Cloudflare is used instead of Ollama (cs cloudflare off switches back);", whatsapp.CloudflareUsage())
+			}
+			fmt.Println("Free reply gate:", whatsapp.OllamaStats())
 			if whatsapp.OllamaDisabledEnv() {
 				fmt.Println("  CS_NO_OLLAMA=1 is set → all replies go to Sonnet")
 				fmt.Println("  To re-enable: unset CS_NO_OLLAMA")
