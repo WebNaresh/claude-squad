@@ -71,6 +71,7 @@ type autoState struct {
 	Sent     []stamp  `json:"sent,omitempty"`
 	Issues   []stamp  `json:"issues,omitempty"`
 	Comments []stamp  `json:"comments,omitempty"`
+	Only     []string `json:"only,omitempty"`  // project folder names; empty = every project (scope.go)
 	Never    []string `json:"never,omitempty"` // chats the user unlinked: never auto-linked again
 	// Lead follow-up (leads.go): "off" or on (default); per-chat marks;
 	// Claude checks in the last 24 h.
@@ -761,9 +762,10 @@ func (r *Runner) decide(d Draft, p replyPlan) {
 	}
 	if !replyHours(time.Now()) {
 		// nothing goes out on its own at night (user, 2026-12-15 22:39:
-		// "message from morning 7 to night 10 only"): it is answered at 7
-		set(func(x *Draft) { x.State, x.Note = "night", "came after 22:00: answered at 7:00" })
-		feed("   %s → night (22:00-7:00): answers at 7:00", d.Chat)
+		// "message from morning 7 to night 10 only"): it is answered in the
+		// morning (10:00 since 2026-12-26)
+		set(func(x *Draft) { x.State, x.Note = "night", "came after 22:00: answered at 10:00" })
+		feed("   %s → night (22:00-10:00): answers at 10:00", d.Chat)
 		return
 	}
 	comment := 0 // an open issue that already covers this work ask
@@ -811,6 +813,13 @@ func (r *Runner) decide(d Draft, p replyPlan) {
 		}
 	}
 	mode := strictest(link.Mode, contactMode(key))
+	if !inScope(key, d.Project) { // scope.go: this project isn't on auto
+		if p.Kind == "REACT" {
+			set(func(x *Draft) { x.State, x.Kind, x.Note = "dropped", p.Kind, "a 👍 fits; auto-reply is only for "+ScopeLabel() })
+			return
+		}
+		mode = "draft"
+	}
 	if p.Kind == "REACT" && campaignReplyRule(key) != "" && lastOursAsked(key) {
 		draft("they answered your question: it needs words, not a 👍") // campaign.go
 		return
@@ -822,6 +831,11 @@ func (r *Runner) decide(d Draft, p replyPlan) {
 		// draft-mode chats too; never when cs or the chat is switched off.
 		if st.Mode == "off" || mode == "off" {
 			set(func(x *Draft) { x.State, x.Kind, x.Note = "dropped", p.Kind, "a 👍 fits; auto-reply is off" })
+			return
+		}
+		if st.Mode == "dry" { // a trial sends nothing, not even a 👍 (2026-12-26)
+			set(func(x *Draft) { x.State, x.Kind, x.Note = "dropped", p.Kind, "dry run: would have reacted 👍" })
+			log("dry run: would have reacted 👍")
 			return
 		}
 		if err := reactTo(d, key); err != nil {
@@ -849,6 +863,10 @@ func (r *Runner) decide(d Draft, p replyPlan) {
 		draft("")
 		return
 	case mode != "auto":
+		if !inScope(key, d.Project) {
+			draft("auto-reply is only for " + ScopeLabel())
+			return
+		}
 		draft("this chat is set to drafts")
 		return
 	case !readPlaybook(d.Project).Exists:
@@ -1137,19 +1155,20 @@ func hotTurn(d Draft) bool {
 // humanPauseOff: tests answer at once.
 var humanPauseOff = false
 
-// replyHours: automatic WhatsApp messages go out 7:00-22:00 IST only.
+// replyHours: automatic WhatsApp messages go out 10:00-22:00 IST only (user,
+// 2026-12-26: "not at morning 7 … somewhere like 11 or 10"; it was 7:00).
 func replyHours(t time.Time) bool {
 	if alwaysDay {
 		return true
 	}
 	h := t.In(ist).Hour()
-	return h >= 7 && h < 22
+	return h >= 10 && h < 22
 }
 
 // alwaysDay: tests run at any hour.
 var alwaysDay = false
 
-// morningAnswers, from 7:00: chats whose messages came at night are answered
+// morningAnswers, from 10:00: chats whose messages came at night are answered
 // through the normal path, once each.
 func (r *Runner) morningAnswers(now time.Time) {
 	if !replyHours(now) {
@@ -1164,7 +1183,7 @@ func (r *Runner) morningAnswers(now time.Time) {
 		if key == "" {
 			key = d.JID
 		}
-		_ = UpdateDraft(d.ID, func(x *Draft) { x.State, x.Note = "dropped", "night message: answered at 7:00" })
+		_ = UpdateDraft(d.ID, func(x *Draft) { x.State, x.Note = "dropped", "night message: answered at 10:00" })
 		if done[key] || userRepliedSince(key, d.At) {
 			continue
 		}
