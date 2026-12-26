@@ -152,13 +152,13 @@ func answering(key string) bool {
 	}
 	for _, l := range ReadLinks() {
 		if l.JID == key {
-			return l.Mode == "auto"
+			return l.Mode == "auto" && inScope(key, l.Project)
 		}
 	}
 	// Every group: a message that tags you is answered (user, 2026-12-14:
 	// "all groups, if they tag me and I'm busy, it should auto reply"),
 	// unless you unlinked that group.
-	return strings.HasSuffix(key, "@g.us") && !neverLink(key)
+	return strings.HasSuffix(key, "@g.us") && !neverLink(key) && len(AutoScope()) == 0
 }
 
 func neverLink(key string) bool {
