@@ -43,8 +43,9 @@ func TestSignupCadence(t *testing.T) {
 	}
 }
 
-// A night sign-up is welcomed from 08:00; other leads still wait for 10:00.
-func TestNightSignupWelcomedEarly(t *testing.T) {
+// Nothing goes before 10:00; then a night sign-up is welcomed first (user,
+// 2026-12-26: "not at morning 7", it was 08:00).
+func TestNightSignupWelcomedAtTen(t *testing.T) {
 	project, now, _ := leadSetup(t)
 	*now = time.Date(2026, 12, 16, 8, 24, 0, 0, ist)
 	sent := []string{}
@@ -56,12 +57,12 @@ func TestNightSignupWelcomedEarly(t *testing.T) {
 	})
 	r := &Runner{Log: t.Logf, Projects: func() []string { return []string{project} }}
 	r.campaignTick(func(string) (bool, error) { return true, nil })
+	if len(sent) != 0 {
+		t.Fatalf("at 08:24 sent %v, want nothing", sent)
+	}
+	*now = time.Date(2026, 12, 16, 10, 1, 0, 0, ist)
 	r.campaignTick(func(string) (bool, error) { return true, nil })
 	if len(sent) != 1 || sent[0] != "919980540821@s.whatsapp.net" {
-		t.Fatalf("at 08:24 sent %v, want only the sign-up's welcome", sent)
-	}
-	*now = time.Date(2026, 12, 16, 7, 30, 0, 0, ist)
-	if signupWelcomeHours(*now) {
-		t.Error("07:30 is too early")
+		t.Fatalf("at 10:01 sent %v, want the sign-up's welcome first", sent)
 	}
 }
