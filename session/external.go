@@ -59,6 +59,9 @@ type ExternalSession struct {
 	// Live is the tmux session showing this session's screen: Name for
 	// KindTmux, the attach wrapper for KindBackground once it exists.
 	Live string
+	// QueuedBy: pid of the cs (window or runner) whose queue this issue tile
+	// still waits in (QueueIssueSession); 0 when it isn't queued.
+	QueuedBy int
 }
 
 // agentInfo is one entry of `claude agents --json`.
@@ -188,12 +191,14 @@ func ListExternalSessions() ([]*ExternalSession, map[string]string, error) {
 	inPane := map[int]bool{}
 	server := 0
 	if out, err := exec.Command("tmux", "list-panes", "-a", "-F",
-		"#{session_name}\t#{session_path}\t#{session_attached}\t#{pane_pid}\t#{pid}").Output(); err == nil {
+		"#{session_name}\t#{session_path}\t#{session_attached}\t#{pane_pid}\t#{"+queuedOption+"}\t#{pid}").Output(); err == nil {
 		seen := map[string]bool{}
 		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 			parts := strings.Split(line, "\t")
-			if len(parts) == 5 {
-				server, _ = strconv.Atoi(parts[4])
+			queuedBy := 0
+			if len(parts) == 6 {
+				server, _ = strconv.Atoi(parts[5])
+				queuedBy, _ = strconv.Atoi(parts[4])
 				if pid, err := strconv.Atoi(parts[3]); err == nil {
 					inPane[pid] = true
 				}
@@ -212,7 +217,7 @@ func ListExternalSessions() ([]*ExternalSession, map[string]string, error) {
 				continue
 			}
 			seen[parts[0]] = true
-			e := &ExternalSession{Kind: KindTmux, Name: parts[0], Path: parts[1], Live: parts[0]}
+			e := &ExternalSession{Kind: KindTmux, Name: parts[0], Path: parts[1], Live: parts[0], QueuedBy: queuedBy}
 			if isTerm {
 				// A cs project terminal: a tile titled "terminal" until Claude runs in it.
 				e.Label = "terminal"
