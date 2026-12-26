@@ -73,7 +73,13 @@ func playbookHash(project string) string {
 	if err != nil {
 		return ""
 	}
-	h := sha256.Sum256(b)
+	// cs rewrites the pitch numbers every week: that made every learned
+	// answer stale (2026-12-26). They say nothing about how to do things.
+	return hashText(strings.SplitN(string(b), "\n## Pitch results", 2)[0])
+}
+
+func hashText(s string) string {
+	h := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(h[:16])
 }
 
@@ -82,11 +88,32 @@ func playbookHash(project string) string {
 func readCache(project string) []cacheEntry {
 	var cf cacheFile
 	_ = readJSON(answerCachePath(project), &cf)
-	if cf.PlaybookHash != "" && cf.PlaybookHash != playbookHash(project) {
+	if cf.PlaybookHash != "" && cf.PlaybookHash != playbookHash(project) && cf.PlaybookHash != wholePlaybookHash(project) {
 		feed("   answer cache invalidated: playbook changed")
 		return nil
 	}
 	return cf.Entries
+}
+
+// wholePlaybookHash is how caches were marked before 2026-12-26.
+func wholePlaybookHash(project string) string {
+	b, _ := os.ReadFile(filepath.Join(project, SupportDoc))
+	return hashText(string(b))
+}
+
+// linkRe finds links in a reply.
+var linkRe = regexp.MustCompile(`https?://[^\s)>\]]+`)
+
+// playbookLinks: every link in the reply is written in the playbook, so it
+// is a guide or video for everyone, not one customer's.
+func playbookLinks(project, reply string) bool {
+	pb := playbookText(project)
+	for _, l := range linkRe.FindAllString(reply, -1) {
+		if !strings.Contains(pb, strings.TrimRight(l, ".,;:!?")) {
+			return false
+		}
+	}
+	return true
 }
 
 // writeCache saves the cache for a project, including the current
@@ -219,12 +246,13 @@ func CacheLookup(project, message string) (reply, kind string) {
 	now := time.Now()
 	bestScore := 0.0
 	bestIdx := -1
+	taught := lastTaught(project)
 
 	for i, e := range entries {
 		if now.Sub(e.At) > cacheTTL {
 			continue
 		}
-		if e.Kind != "ANSWER" {
+		if e.Kind != "ANSWER" || e.At.Before(taught) { // may break a newer rule
 			continue
 		}
 		// exact match: same normalized question
@@ -258,7 +286,6 @@ var unsafeCacheRe = regexp.MustCompile(
 		`\d{10,}` + // phone numbers
 		`|₹\s*[\d,]+` + // amounts
 		`|rs\.?\s*[\d,]+` + // amounts
-		`|http[s]?://` + // URLs (might be customer-specific)
 		`|@[a-zA-Z]`, // @mentions
 )
 
@@ -269,7 +296,7 @@ func CacheSave(project, message, reply, kind string, fromSonnet bool) {
 	if kind != "ANSWER" || strings.TrimSpace(reply) == "" {
 		return
 	}
-	if unsafeCacheRe.MatchString(reply) {
+	if unsafeCacheRe.MatchString(linkRe.ReplaceAllString(reply, "")) || !playbookLinks(project, reply) {
 		return
 	}
 	text := message
@@ -329,10 +356,11 @@ func CacheSave(project, message, reply, kind string, fromSonnet bool) {
 	feed("   💾 cached answer for future reuse (%d entries)", len(live))
 }
 
-// SonnetExamples returns up to n recent Sonnet ANSWER entries from the
-// cache, formatted as few-shot examples for the Ollama prompt. Ollama
-// learns the tone, format and navigation paths Sonnet uses.
-func SonnetExamples(project string, n int) string {
+// SonnetExamples returns up to n Sonnet ANSWER entries from the cache, the
+// ones most like the question first, then the newest, formatted as few-shot
+// examples for the free model. It learns the tone, format and navigation
+// paths Sonnet uses.
+func SonnetExamples(project, question string, n int) string {
 	cacheMu.Lock()
 	defer cacheMu.Unlock()
 	entries := readCache(project)
@@ -346,8 +374,14 @@ func SonnetExamples(project string, n int) string {
 		}
 		examples = append(examples, e)
 	}
-	// newest first
-	sort.Slice(examples, func(i, j int) bool { return examples[i].At.After(examples[j].At) })
+	words := extractWords(question)
+	sort.Slice(examples, func(i, j int) bool {
+		a, b := wordOverlap(words, examples[i].Words), wordOverlap(words, examples[j].Words)
+		if a != b {
+			return a > b
+		}
+		return examples[i].At.After(examples[j].At)
+	})
 	if len(examples) > n {
 		examples = examples[:n]
 	}
