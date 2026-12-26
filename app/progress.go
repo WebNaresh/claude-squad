@@ -136,7 +136,7 @@ func (m *home) projectStats(project string) projectStats {
 	s.known = true
 	room, pr := prRoom(project, issues)
 	s.pr, s.inPR = pr, autoMaxPerPR(project)-room
-	s.prFull = pr > 0 && room-joining(issues, m.busyIssues(project)) <= 0 &&
+	s.prFull = pr > 0 && room-joining(issues, m.ownBusyIssues(project)) <= 0 &&
 		s.running < sessionLimit(project) && m.autoOn(project)
 	for _, is := range issues {
 		if is.PR == 0 {
@@ -145,6 +145,25 @@ func (m *home) projectStats(project string) projectStats {
 	}
 	m.progress.noteOpen(project, s.open+s.inPR)
 	return s
+}
+
+// queueElsewhere returns another project whose issues wait in the queue that
+// also starts this project's, and how many: one issue starts at a time over
+// all projects, so a free slot here waits for them. That is the background
+// runner's queue when it is up; issues picked by hand wait in the window's
+// own, which doesn't hold the runner up.
+func (m *home) queueElsewhere(project string) (other string, n int) {
+	runner := daemonRunning()
+	for _, e := range m.list.ExternalSessions() {
+		if e.QueuedBy == 0 || (e.QueuedBy == os.Getpid()) == runner {
+			continue
+		}
+		if p := m.projectOf(e.Path); p != "" && p != project && (other == "" || p == other) {
+			other = p
+			n++
+		}
+	}
+	return other, n
 }
 
 // bar draws n of max as a filled bar of width cells.
@@ -199,6 +218,8 @@ func (m *home) renderProgress(width int) string {
 	if s.prFull {
 		// A free slot with no reason on screen reads as the limit not working.
 		running += progDimNote.Render(" (PR full: merge it to start more)")
+	} else if other, n := m.queueElsewhere(project); n > 0 && s.open > 0 && s.running < sessionLimit(project) && m.autoOn(project) {
+		running += progDimNote.Render(fmt.Sprintf(" (next: %s starts %d first)", filepath.Base(other), n))
 	}
 	parts = append(parts, running)
 	done := m.progress.Done[today()][project]
