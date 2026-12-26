@@ -3,10 +3,11 @@ package whatsapp
 // Messages that aren't text: voice notes, photos, videos, documents. Each is
 // stored as a "[voice note 1:06]" style line (plus its caption) so a session
 // knows it exists, and a voice note is turned into text on this Mac with
-// whisper.cpp (whisper-cli + ffmpeg), English cleaned up by a local Ollama
-// model. One exception leaves the Mac: a mostly-Hindi note is uploaded to
-// Sarvam (paid) when a key is set (SARVAM_API_KEY or sarvam-key here);
-// without a key, or with CS_SARVAM=off, nothing goes to an outside service.
+// whisper.cpp (whisper-cli + ffmpeg). Two things leave the Mac: with a
+// Cloudflare login saved, the text of an English note goes there to be
+// cleaned up (else a local Ollama model does it), and a mostly-Hindi note is
+// uploaded to Sarvam (paid) when a key is set (SARVAM_API_KEY or sarvam-key here);
+// without a key, or with CS_SARVAM=off, no audio goes to an outside service.
 // The audio is deleted once transcribed.
 
 import (
@@ -177,10 +178,15 @@ func tool(name string) string {
 	return ""
 }
 
+// localOnly marks a context whose text must not go to Cloudflare.
+type localOnly struct{}
+
 // Transcribe turns an audio file (WhatsApp .ogg/.opus, .m4a, .mp3, …) into
-// text on this Mac. The language is detected per note.
+// text on this Mac. The language is detected per note. It takes any recording
+// (cs transcribe), so its clean-up stays local: the user said yes to sending
+// WhatsApp text to Cloudflare, not everything they record.
 func Transcribe(ctx context.Context, audio string) (string, error) {
-	text, _, err := TranscribeBoth(ctx, audio)
+	text, _, err := TranscribeBoth(context.WithValue(ctx, localOnly{}, true), audio)
 	return text, err
 }
 
@@ -266,8 +272,10 @@ func transcribe(ctx context.Context, audio string) (string, string, error) {
 // transcribeLog goes to activity.log when the runner set it (Runner.Log).
 var transcribeLog = func(format string, args ...any) {}
 
-// cleanTranscript asks a local Ollama model (cleanupModels) to fix words whisper misheard, e.g. "my tax is showing to them" in a
-// note about tasks. Nothing leaves this Mac. No model, Ollama down, or an
+// cleanTranscript fixes words whisper misheard, e.g. "my tax is showing to
+// them" in a note about tasks. With a Cloudflare login saved the text goes
+// there and the local model stays unloaded; otherwise a local Ollama model
+// does it. localOnly text never leaves this Mac. No model, a failure, or an
 // answer that isn't a light correction → whisper's text as it was.
 // Mostly-Devanagari notes are left alone: on 8 Hindi notes qwen2.5:7b broke
 // correct words ("बंद" → "बनदर") and 14b fixed 4 words but broke 3
@@ -275,6 +283,14 @@ var transcribeLog = func(format string, args ...any) {}
 func cleanTranscript(ctx context.Context, text string) string {
 	if mostlyDevanagari(text) || os.Getenv("CS_TRANSCRIPT_CLEANUP") == "off" {
 		return text
+	}
+	if CloudflareSet() && ctx.Value(localOnly{}) == nil {
+		r, err := cloudflareChat(ctx, cleanupPrompt(text), 200+len([]rune(text)))
+		if err != nil {
+			transcribeLog("whatsapp: Cloudflare clean-up failed, kept whisper's text: %v", err)
+			return text
+		}
+		return acceptCleanup(text, r.Text)
 	}
 	model := cleanupModel()
 	if model == "" {
@@ -299,9 +315,8 @@ var cleanupModel = func() string {
 	return installedModel(cleanupModels)
 }
 
-// cleanWith runs one clean-up with the given Ollama model.
-func cleanWith(ctx context.Context, model, text string) string {
-	prompt := "Below is an automatic transcript of a WhatsApp voice note from a client of PracticeStacks, " +
+func cleanupPrompt(text string) string {
+	return "Below is an automatic transcript of a WhatsApp voice note from a client of PracticeStacks, " +
 		"software for CA/CS/tax firms (tasks, assigning work to staff, compliance, GST, ITR, TDS, invoices, client portal). " +
 		"It may be Hindi, English or both mixed, in Devanagari and Latin letters.\n" +
 		"Fix only words the speech recogniser clearly misheard, using the meaning of the sentence " +
@@ -309,7 +324,13 @@ func cleanWith(ctx context.Context, model, text string) string {
 		"Keep every sentence, the same language and script for each word, and the speaker's own grammar. " +
 		"Do not translate, summarise, add or answer anything. Reply with the corrected transcript only.\n\n" +
 		"Transcript:\n" + text + "\n\nCorrected transcript:"
+}
+
+// cleanWith runs one clean-up with the given Ollama model.
+func cleanWith(ctx context.Context, model, text string) string {
+	prompt := cleanupPrompt(text)
 	body, _ := json.Marshal(map[string]any{"model": model, "prompt": prompt, "stream": false,
+		"keep_alive": "10s", // 9 GB: give the memory back soon
 		"options": map[string]any{"temperature": 0, "num_predict": 2 * len([]rune(text))}})
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
@@ -421,7 +442,9 @@ func VoiceSetup() string {
 	}
 	s := "voice notes: whisper " + strings.TrimSuffix(strings.TrimPrefix(filepath.Base(m), "ggml-"), ".bin")
 	if os.Getenv("CS_TRANSCRIPT_CLEANUP") != "off" {
-		if c := cleanupModel(); c != "" {
+		if CloudflareSet() {
+			s += " · English cleaned by Cloudflare (free, the text leaves this Mac)"
+		} else if c := cleanupModel(); c != "" {
 			s += " · English cleaned by " + c + " (local)"
 		}
 	}
