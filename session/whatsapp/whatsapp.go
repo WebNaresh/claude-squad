@@ -471,7 +471,7 @@ func (r *Runner) step() {
 			r.limitAt = time.Now()
 			go r.retryLimitFailed(time.Now())
 			go r.pauseNudges(time.Now())    // "?" after a pause mid-chat (pausenudge.go)
-			go r.morningAnswers(time.Now()) // night messages, answered from 7:00
+			go r.morningAnswers(time.Now()) // night messages, answered from 10:00
 			go r.whenLiveTick(time.Now())   // "message them once it is live" (whenlive.go)
 		}
 		if time.Since(r.pitchAt) > time.Hour || fileExists(pitchRequest()) {
