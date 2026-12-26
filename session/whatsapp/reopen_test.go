@@ -191,7 +191,7 @@ func TestNudgeDue(t *testing.T) {
 func TestReplyHours(t *testing.T) {
 	alwaysDay = false
 	defer func() { alwaysDay = true }()
-	for h, want := range map[int]bool{6: false, 7: true, 21: true, 22: false, 23: false, 2: false} {
+	for h, want := range map[int]bool{7: false, 9: false, 10: true, 21: true, 22: false, 23: false, 2: false} {
 		if got := replyHours(time.Date(2026, 12, 15, h, 30, 0, 0, ist)); got != want {
 			t.Errorf("%d:30 = %v", h, got)
 		}
