@@ -119,7 +119,7 @@ func TestSonnetExamples(t *testing.T) {
 	os.MkdirAll(project, 0755)
 
 	// empty cache: no examples
-	ex := SonnetExamples(project, 5)
+	ex := SonnetExamples(project, "", 5)
 	if ex != "" {
 		t.Fatalf("empty cache should return empty, got %q", ex)
 	}
@@ -130,7 +130,7 @@ func TestSonnetExamples(t *testing.T) {
 	CacheSave(project, "Invoice kaise banaye PracticeStacks mein?",
 		"Sidebar > Invoices > + Create Invoice se banao", "ANSWER", true)
 
-	ex = SonnetExamples(project, 5)
+	ex = SonnetExamples(project, "", 5)
 	if ex == "" {
 		t.Fatal("expected examples, got empty")
 	}
@@ -139,5 +139,33 @@ func TestSonnetExamples(t *testing.T) {
 	}
 	if !strings.Contains(ex, "Example 1") || !strings.Contains(ex, "Example 2") {
 		t.Errorf("examples missing numbering:\n%s", ex)
+	}
+}
+
+// What Sonnet answers is what the free model learns from: the closest
+// question first, playbook videos kept, one customer's links never, and the
+// weekly pitch numbers don't wipe it.
+func TestExamplesLearnByThemselves(t *testing.T) {
+	t.Setenv("CLAUDE_SQUAD_HOME", t.TempDir())
+	os.MkdirAll(Dir(), 0o700)
+	project := t.TempDir()
+	doc := filepath.Join(project, SupportDoc)
+	os.MkdirAll(filepath.Dir(doc), 0o755)
+	book := "Add Room under Branches. Video: https://youtu.be/abc\n## Pitch results (cs updates weekly)\nsent "
+	os.WriteFile(doc, []byte(book+"1"), 0o644)
+	CacheSave(project, "naya room kaise banau branch mein", "Branches → Add Room https://youtu.be/abc.", "ANSWER", true)
+	CacheSave(project, "student admission form kaha milega", "New Admission", "ANSWER", true)
+	CacheSave(project, "meri receipt download kaise karu", "https://app.example/r/8841", "ANSWER", true)
+	os.WriteFile(doc, []byte(book+"2"), 0o644)
+	ex := SonnetExamples(project, "room kaise add karu branch mein", 1)
+	if !strings.Contains(ex, "Add Room https://youtu.be/abc") || strings.Contains(ex, "Admission") {
+		t.Errorf("closest example not picked: %q", ex)
+	}
+	if all := SonnetExamples(project, "", 9); strings.Contains(all, "8841") {
+		t.Errorf("a customer's own link was kept: %q", all)
+	}
+	os.WriteFile(doc, []byte("Rooms moved. "+book+"2"), 0o644)
+	if ex := SonnetExamples(project, "", 9); ex != "" {
+		t.Errorf("answers from an old playbook were kept: %q", ex)
 	}
 }
