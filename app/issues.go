@@ -423,12 +423,12 @@ func (m *home) stepIssues() tea.Cmd {
 				return tea.Batch(cmd, m.issueTick(time.Second))
 			}
 		}
-	case isGaiPrompt(line) && line != j.answered:
-		j.answered = line
+	case isGaiPrompt(line) && promptKey(line) != j.answered:
+		j.answered = promptKey(line)
 		if strings.Contains(line, "Rewrite the PR title and body") && m.moreQueuedIn(j.project) {
 			logEvent("issue queue: #%d answered n to %q (a later issue rewrites the PR)", j.issue.Number, line)
 			_ = session.PressKeys(j.name, "n")
-		} else if note := siblingNote(j.project); note != "" && strings.HasPrefix(line, "Extra instructions for Claude") {
+		} else if note := siblingNote(j.project); note != "" && gaiExtraPrompt(line) {
 			logEvent("issue queue: #%d told Claude to stay in this copy's folder", j.issue.Number)
 			_ = session.PressKeys(j.name, note)
 		} else {
@@ -454,10 +454,37 @@ func (m *home) claudeRunningIn(name string) bool {
 // whose default (Enter) is right for an unattended run.
 func isGaiPrompt(line string) bool {
 	// [y/N]: gai on someone else's PR, where Enter means leave its text alone.
-	return strings.Contains(line, "[Y/n]") || strings.Contains(line, "[y/N]") || strings.HasPrefix(line, "Extra instructions for Claude") ||
+	return strings.Contains(line, "[Y/n]") || strings.Contains(line, "[y/N]") || gaiExtraPrompt(line) ||
 		// On main, gai asks for the PR's branch: Enter takes its default, dev,
 		// cut from main (a batch can now start on main; glitchgrab #585 sat here).
 		(strings.HasPrefix(line, "Branch name [") && strings.Contains(line, "(n to abort)"))
+}
+
+// extraPrompt is gai's last question before it runs on its own.
+const extraPrompt = "Extra instructions for Claude (optional — Ctrl+V pastes an image):"
+
+// gaiExtraPrompt reports whether line is that question, also when the tile is
+// narrower than it: bash then wraps the prompt over itself, and at 42 columns
+// (8 tiles) the row reads "� Ctrl+V pastes an image): de (optional —".
+func gaiExtraPrompt(line string) bool {
+	return strings.HasPrefix(line, "Extra instructions for Claude") ||
+		strings.Contains(line, "Ctrl+V") && strings.Contains(line, "image)")
+}
+
+// extraPromptUntouched reports whether that question is on line with nothing
+// typed after it (what follows can be the prompt's own wrapped leftovers).
+func extraPromptUntouched(line string) bool {
+	_, rest, ok := strings.Cut(line, "image):")
+	return ok && gaiExtraPrompt(line) && strings.Contains(extraPrompt, strings.TrimSpace(rest))
+}
+
+// promptKey names a gai question, to answer each once. The extra one is
+// always the same key: its row changes as the answer is typed into it.
+func promptKey(line string) string {
+	if gaiExtraPrompt(line) {
+		return "extra"
+	}
+	return line
 }
 
 // moreQueuedIn reports whether another picked issue of project waits its turn.
