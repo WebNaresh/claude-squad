@@ -106,7 +106,9 @@ func TestCloudflareReplacesTheLocalModel(t *testing.T) {
 		usable bool
 		clean  string
 	}{
-		{200, "ANSWER\\nREPLY: Clients → + Add Client", true, note},
+		{200, "ANSWER\\nREPLY: Clients → + Add Client\\nVERDICT: OK", true, note},
+		{200, "ANSWER\\nREPLY: Settings → New Client\\nVERDICT: WRONG no such menu", false, note},
+		{200, "ANSWER\\nREPLY: see https://evil.example/x\\nVERDICT: OK", false, note},
 		{200, "DRAFT", false, note},
 		{200, strings.ReplaceAll(note, "tax", "task"), false, strings.ReplaceAll(note, "tax", "task")},
 		{500, "", false, note},
@@ -153,5 +155,27 @@ func TestCloudflareFailureShowsAndHalfReplyIsNotSent(t *testing.T) {
 	login()
 	if _, err := cloudflareChat(context.Background(), "hi", 50); err == nil {
 		t.Error("half a reply was accepted")
+	}
+}
+
+// A trial ("dry") sends nothing at all, not even a 👍.
+func TestDryRunSendsNoReaction(t *testing.T) {
+	t.Setenv("CLAUDE_SQUAD_HOME", t.TempDir())
+	os.MkdirAll(Dir(), 0o700)
+	sent := 0
+	old := reactTo
+	reactTo = func(Draft, string) error { sent++; return nil }
+	defer func() { reactTo = old }()
+	r := &Runner{Log: func(string, ...any) {}}
+	for mode, want := range map[string]int{"dry": 0, "on": 1} {
+		sent = 0
+		_ = SetAutoMode(mode)
+		d := Draft{ID: mode, JID: "919000000001@s.whatsapp.net", Key: "919000000001@s.whatsapp.net", Message: "ok", At: time.Now(), State: "writing"}
+		_ = SetLink(Link{JID: d.JID, Name: "Test", Project: t.TempDir(), Mode: "auto"})
+		addDraft(d)
+		r.decide(d, replyPlan{Kind: "REACT", Text: "👍"})
+		if sent != want {
+			t.Errorf("%s: %d reactions sent, want %d", mode, sent, want)
+		}
 	}
 }
