@@ -454,7 +454,9 @@ func (r *Runner) handleIncoming(cli *whatsmeow.Client, evt *events.Message, text
 	}
 	if !ok {
 		if link, ok = r.autoLink(info, key); !ok {
-			return
+			if link, ok = r.enquiryLink(info, key, text); !ok {
+				return
+			}
 		}
 	}
 	if m := contactMode(link.JID); m == "off" {
@@ -766,7 +768,7 @@ func playbookText(project string) string {
 	}
 	// 40k runes (~10k tokens): abhyaiska's playbook passed 12k and its last
 	// sections (Campaign) never reached the reply writer (2026-12-15)
-	return clip(string(b), playbookMax)
+	return taughtText(project) + clip(string(b), playbookMax) // teach.go: your rules first
 }
 
 const playbookMax = 40000
@@ -1016,7 +1018,7 @@ func quickPrompt(d Draft, pbMax int) string {
 	}
 	convo, _ := chatHistory(key, 6) // shorter history than Sonnet gets (speed)
 
-	examples := SonnetExamples(d.Project, 5)
+	examples := SonnetExamples(d.Project, d.Message, 5)
 	if examples != "" {
 		feed("   quick reply using %d Sonnet examples as few-shot", strings.Count(examples, "Example "))
 	}
@@ -1074,7 +1076,45 @@ func quickReply(d Draft) (out string, usable bool) {
 		feed("   %s → Cloudflare failed (%s), Sonnet answers", d.Chat, clip(err.Error(), 100))
 		return "", false
 	}
-	return usableReply(r.Text)
+	text, ok := usableReply(r.Text)
+	if !ok {
+		return text, false
+	}
+	if plan := parsePlan(text); plan.Kind == "ANSWER" {
+		if why := checkAnswer(ctx, d, plan.Text); why != "" {
+			feed("   %s → the free answer failed its check (%s), Sonnet answers", d.Chat, clip(why, 100))
+			return "", false
+		}
+	}
+	return text, true
+}
+
+// checkAnswer reads a free answer against the playbook before it is used:
+// nobody edits replies by hand (user, 2026-12-26: "i don't gonna edit, it
+// should run auto"), and gemma sometimes names a box or menu that isn't
+// there. "" = every step is written there. Sonnet answers a failed one, and
+// that answer becomes an example for next time (CacheSave).
+func checkAnswer(ctx context.Context, d Draft, reply string) string {
+	if !playbookLinks(d.Project, reply) {
+		return "a link that isn't in the playbook"
+	}
+	r, err := cloudflareChat(ctx, "You check a support reply before it is sent. The playbook is the only truth.\n\n"+
+		"Playbook:\n"+playbookText(d.Project)+"\n\nCustomer asked:\n"+d.Message+"\n\nReply to check:\n"+reply+"\n\n"+
+		"For each menu, page, box and button in the reply, quote the playbook line that names it for THIS question, or write MISSING. "+
+		"Then check: does the reply lead to what the customer asked for, does it say where to tap, and does it leave out a step the playbook has in between?\n"+
+		"Last line, exactly one of:\nVERDICT: OK\nVERDICT: WRONG <reason in a few words>", 900)
+	if err != nil {
+		return "check failed: " + err.Error()
+	}
+	i := strings.LastIndex(r.Text, "VERDICT:")
+	if i < 0 {
+		return "no verdict"
+	}
+	v := strings.Trim(oneLine(r.Text[i+len("VERDICT:"):]), " *.")
+	if v == "OK" {
+		return ""
+	}
+	return strings.TrimSpace(strings.TrimPrefix(v, "WRONG"))
 }
 
 // ollamaReply tries the local Ollama model for a WhatsApp reply. It sends
