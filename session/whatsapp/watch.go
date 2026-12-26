@@ -277,7 +277,7 @@ func (r *Runner) onReply(cli *whatsmeow.Client, evt *events.Message, chat string
 	if tile == "" {
 		return
 	}
-	setRecordFor(chat, info.ID, tile)
+	setRecordFor(chat, info.ID, tile, quoted.ByCS && quoted.Tile == tile)
 	k := wkey(chat, tile)
 	replyMu.Lock()
 	defer replyMu.Unlock()
@@ -292,13 +292,15 @@ func (r *Runner) onReply(cli *whatsmeow.Client, evt *events.Message, chat string
 	})
 }
 
-func setRecordFor(chat, id, tile string) {
+// setRecordFor stores which tile an incoming message is for; quotes: it is a
+// WhatsApp Reply to a message that tile sent.
+func setRecordFor(chat, id, tile string, quotes bool) {
 	msgMu.Lock()
 	defer msgMu.Unlock()
 	all := ReadMessages(chat)
 	for i := range all {
 		if all[i].ID == id {
-			all[i].For = tile
+			all[i].For, all[i].ToTile = tile, quotes
 			_ = writeJSON(messagesFile(chat), all)
 			return
 		}
@@ -352,7 +354,15 @@ func (r *Runner) deliverReplies(chat, tile string) {
 		note += fmt.Sprintf(" AUTO-SEND IS ON for this chat until %s (the user allowed it in this tile): send your answer directly with cs whatsapp send, no question; style and length rules still apply; deleting still asks.", g.Until.Local().Format("15:04"))
 	}
 	err := typeInto(tile, note)
-	if err != nil {
+	toUser := err != nil && answersUser(chat, msgs)
+	project, linked := draftProject(chat)
+	if toUser && !linked {
+		feed("   %s → you were writing there yourself: left to you, closed session %s stays closed", w.Name, tile)
+		r.Log("whatsapp: reply answers the user's own message, closed tile %s not reopened", tile)
+		updateWatch(chat, tile, func(x *Watch) { x.Seen = msgs[len(msgs)-1].At })
+		return
+	}
+	if err != nil && !toUser {
 		// The tile was closed: reopen that same conversation and hand it the
 		// reply (user, 2026-12-15 21:15: Mosam ji answered the questions
 		// cc_abhyaiska_3 asked, the tile was closed, and the answer became
@@ -370,13 +380,17 @@ func (r *Runner) deliverReplies(chat, tile string) {
 	}
 	if err != nil {
 		r.Log("whatsapp: reply tile %s gone, drafting in the WhatsApp window", tile)
+		dir := w.Dir
+		if toUser {
+			dir = project // the chat's own project, not the closed tile's
+		}
 		last := msgs[len(msgs)-1]
 		var texts []string
 		for _, m := range msgs {
 			texts = append(texts, m.Text)
 		}
 		d := Draft{ID: last.ID, JID: chat, Chat: w.Name, From: last.From, Message: strings.Join(texts, "\n"),
-			Project: w.Dir, At: time.Now(), State: "writing"}
+			Project: dir, At: time.Now(), State: "writing"}
 		addDraft(d)
 		go r.writeDraft(d)
 	} else {
@@ -386,6 +400,43 @@ func (r *Runner) deliverReplies(chat, tile string) {
 		x.Seen = msgs[len(msgs)-1].At
 		x.Alerted = time.Now()
 	})
+}
+
+// answersUser: msgs answer what the user typed by hand (phone or WhatsApp
+// Web), not what a tile sent: a direct chat whose last outgoing message before
+// them is the user's own, and none of them quotes a tile's message. A closed
+// tile is not reopened for these (user, 2026-12-26 22:39: Prajakta's "Ny open
+// hot" about a Drive link the user had sent by hand reopened #3995, which the
+// user had closed a minute before). Groups are left out: there the user's
+// last message says little about whom a member answers.
+func answersUser(chat string, msgs []Record) bool {
+	if len(msgs) == 0 || strings.HasSuffix(chat, "@"+types.GroupServer) {
+		return false
+	}
+	for _, m := range msgs {
+		if m.ToTile {
+			return false
+		}
+	}
+	var last Record
+	for _, m := range ReadMessages(chat) {
+		if m.FromMe && !m.At.After(msgs[0].At) && m.At.After(last.At) {
+			last = m
+		}
+	}
+	return last.FromMe && !last.ByCS
+}
+
+// draftProject: the project of a chat linked in the WhatsApp window, whose
+// messages get a draft when no tile follows it. A closed tile that isn't
+// reopened must not take that draft away.
+func draftProject(chat string) (string, bool) {
+	for _, l := range ReadLinks() {
+		if l.JID == chat {
+			return l.Project, l.Project != "" && l.Mode != "off" && contactMode(chat) != "off"
+		}
+	}
+	return "", false
 }
 
 // ReopenTile reopens a closed Claude conversation in a new tile and returns
