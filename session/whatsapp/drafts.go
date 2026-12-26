@@ -542,12 +542,12 @@ func (r *Runner) collect(d Draft) {
 		go func() {
 			stop := r.presence(key, d.JID) // blue ticks + "typing…" for the customer
 			defer stop()
-			// Try local Ollama first (free, ~2-5s). If it returns ANSWER/
-			// REACT/NONE, use it. Else fall back to Sonnet.
-			if out, ok := ollamaReply(d); ok {
+			// Try the free model first (Cloudflare, else local Ollama). If it
+			// returns ANSWER/REACT/NONE, use it. Else fall back to Sonnet.
+			if out, ok := quickReply(d); ok {
 				plan := parsePlan(out)
 				ollamaCountHit()
-				feed("   %s → Ollama answered (free): %s", d.Chat, plan.Kind)
+				feed("   %s → %s answered (free): %s", d.Chat, quickName(), plan.Kind)
 				CacheSave(d.Project, d.Message, plan.Text, plan.Kind, false)
 				r.decide(d, plan)
 				return
@@ -1000,7 +1000,81 @@ func OllamaStats() string {
 		return "no messages processed yet"
 	}
 	pct := float64(h) / float64(total) * 100
-	return fmt.Sprintf("%d Ollama (free) / %d Sonnet (paid) — %.0f%% saved", h, f, pct)
+	return fmt.Sprintf("%d %s (free) / %d Sonnet (paid) — %.0f%% saved", h, quickName(), f, pct)
+}
+
+// quickPrompt asks the first, cheap model for a label and a reply from the
+// playbook (its first pbMax characters). "" = the project has no playbook.
+func quickPrompt(d Draft, pbMax int) string {
+	pb := playbookText(d.Project)
+	if pb == "" {
+		return ""
+	}
+	key := d.Key
+	if key == "" {
+		key = d.JID
+	}
+	convo, _ := chatHistory(key, 6) // shorter history than Sonnet gets (speed)
+
+	examples := SonnetExamples(d.Project, 5)
+	if examples != "" {
+		feed("   quick reply using %d Sonnet examples as few-shot", strings.Count(examples, "Example "))
+	}
+
+	prompt := "You are a WhatsApp support assistant. Answer ONLY from the playbook below. " +
+		"Do NOT make up steps or screens. If the playbook does not cover it, say DRAFT. " +
+		"For a how-to, copy the menu, page and button names exactly from the playbook, in its order, from the first tap to the last. " +
+		"If the playbook does not write out where to tap, say DRAFT, never guess the path. " +
+		"Reply in Hinglish (Hindi typed in English letters).\n\n" +
+		"Playbook:\n" + clip(pb, pbMax) + "\n\n"
+	if examples != "" {
+		prompt += examples + "\n"
+	}
+	prompt += "Output format — first line is exactly one label:\n" +
+		"ANSWER = you can fully answer from the playbook. Then: REPLY: <short reply, 1-2 lines, use exact navigation paths from playbook>\n" +
+		"REACT = no words needed (\"ok\", \"thanks\", \"done\", a note). No REPLY line.\n" +
+		"NONE = nothing to answer (emoji, already answered).\n" +
+		"DRAFT = unsure, money, complaint, their account data, or not in playbook.\n" +
+		"WORK = they want something changed/fixed/set up. Then: REPLY: <holding reply>\n\n" +
+		"Recent conversation:\n" + clip(convo, 4000) + "\n\n" +
+		"New message from " + d.From + ":\n" + d.Message + "\n\n" +
+		"Reply with ONLY the label and REPLY line, nothing else."
+	return prompt
+}
+
+// quickName is the free model in use, for the feed and status lines.
+func quickName() string {
+	if CloudflareSet() {
+		return "Cloudflare"
+	}
+	return "Ollama"
+}
+
+// quickReply asks the free model first. With a Cloudflare login saved the
+// local model is never used, not even when Cloudflare fails or its free
+// allowance is gone: it took 9 GB of this Mac's memory (user, 2026-12-26).
+// Sonnet answers then.
+func quickReply(d Draft) (out string, usable bool) {
+	if !CloudflareSet() {
+		return ollamaReply(d)
+	}
+	if ollamaDisabled() {
+		return "", false
+	}
+	// The whole playbook: cut at 20000, Abhyasika's lost its "Never" rules.
+	prompt := quickPrompt(d, playbookMax)
+	if prompt == "" {
+		return "", false // no playbook: Sonnet is safer
+	}
+	// It answers in about 1s; the customer shouldn't wait a minute on a stall.
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	r, err := cloudflareChat(ctx, prompt, 600)
+	if err != nil {
+		feed("   %s → Cloudflare failed (%s), Sonnet answers", d.Chat, clip(err.Error(), 100))
+		return "", false
+	}
+	return usableReply(r.Text)
 }
 
 // ollamaReply tries the local Ollama model for a WhatsApp reply. It sends
@@ -1016,38 +1090,10 @@ func ollamaReply(d Draft) (out string, usable bool) {
 		ollamaWarnOnce()
 		return "", false
 	}
-	pb := playbookText(d.Project)
-	if pb == "" {
+	prompt := quickPrompt(d, 20000)
+	if prompt == "" {
 		return "", false // no playbook: Sonnet is safer
 	}
-	key := d.Key
-	if key == "" {
-		key = d.JID
-	}
-	convo, _ := chatHistory(key, 6) // shorter history for Ollama (speed)
-
-	examples := SonnetExamples(d.Project, 5)
-	if examples != "" {
-		feed("   Ollama using %d Sonnet examples as few-shot", strings.Count(examples, "Example "))
-	}
-
-	prompt := "You are a WhatsApp support assistant. Answer ONLY from the playbook below. " +
-		"Do NOT make up steps or screens. If the playbook does not cover it, say DRAFT. " +
-		"Reply in Hinglish (Hindi typed in English letters).\n\n" +
-		"Playbook:\n" + clip(pb, 20000) + "\n\n"
-	if examples != "" {
-		prompt += examples + "\n"
-	}
-	prompt += "Output format — first line is exactly one label:\n" +
-		"ANSWER = you can fully answer from the playbook. Then: REPLY: <short reply, 1-2 lines, use exact navigation paths from playbook>\n" +
-		"REACT = no words needed (\"ok\", \"thanks\", \"done\", a note). No REPLY line.\n" +
-		"NONE = nothing to answer (emoji, already answered).\n" +
-		"DRAFT = unsure, money, complaint, their account data, or not in playbook.\n" +
-		"WORK = they want something changed/fixed/set up. Then: REPLY: <holding reply>\n\n" +
-		"Recent conversation:\n" + clip(convo, 4000) + "\n\n" +
-		"New message from " + d.From + ":\n" + d.Message + "\n\n" +
-		"Reply with ONLY the label and REPLY line, nothing else."
-
 	body, _ := json.Marshal(map[string]any{
 		"model":      model,
 		"prompt":     prompt,
@@ -1075,20 +1121,25 @@ func ollamaReply(d Draft) (out string, usable bool) {
 	if json.Unmarshal(raw, &result) != nil {
 		return "", false
 	}
-	text := strings.TrimSpace(result.Response)
+	return usableReply(result.Response)
+}
+
+// usableReply: the free model's answer goes out only for the simple labels.
+func usableReply(text string) (string, bool) {
+	text = strings.TrimSpace(text)
 	if text == "" {
 		return "", false
 	}
-	// Ollama sometimes writes "ANSWER = ..." or "ANSWER: REPLY: ..." on one
+	// The model sometimes writes "ANSWER = ..." or "ANSWER: REPLY: ..." on one
 	// line instead of the strict format parsePlan expects. Normalize it.
 	text = normalizeOllamaOutput(text)
 	plan := parsePlan(text)
-	// Only use Ollama for simple types. WORK/DRAFT/CALL need Sonnet quality.
+	// Only use the free model for simple types. WORK/DRAFT/CALL need Sonnet quality.
 	switch plan.Kind {
 	case "ANSWER", "REACT", "NONE":
 		return text, true
 	default:
-		return text, false // Ollama classified it but Sonnet should write the reply
+		return text, false // classified, but Sonnet should write the reply
 	}
 }
 
