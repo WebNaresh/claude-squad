@@ -255,8 +255,8 @@ func (m *home) handleWhatsAppKey(msg tea.KeyMsg) tea.Cmd {
 
 // waAutoLine is the window's short auto-reply line (the CLI has the long one).
 func waAutoLine() string {
-	short := map[string]string{"off": "off, drafts only", "dry": "DRY RUN, sends nothing", "on": "ON, simple answers go out"}
-	return "Auto-reply: " + short[whatsapp.AutoMode()] + " · p to change"
+	short := map[string]string{"off": "off, drafts only", "dry": "DRY RUN, sends nothing", "on": "ON"}
+	return runewidth.Truncate("Auto-reply: "+short[whatsapp.AutoMode()]+" · p to change · for "+whatsapp.ScopeLabel(), waWidth, "…")
 }
 
 // waLeadsLine is the window's short lead follow-up line.
