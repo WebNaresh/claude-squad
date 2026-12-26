@@ -35,7 +35,7 @@ var whatsappCmd = &cobra.Command{
 		"delete --to <chat> [--id] --confirm: delete your message for everyone.\n" +
 		"send-file --to <chat> --file <path> [--text caption]: send a photo (jpg/png/webp) or any file as a document.\n" +
 		"allow --to <chat> [--hours 12] [--issue <follow-up#>] / allow --off: this tile may message that chat without asking each time (only when the user asked for it in this tile; max 12 h; delete still asks). allowed: list.\n" +
-		"when-live --to <chat> --after <owner/repo#PR> --text <message> [--reply-to <id>] [--auto]: keep \"I'll message you once it is live\" without a GitHub issue: once that PR is merged and deployed to production, cs sends it (--auto, 7:00-22:00) or puts it in the WhatsApp window as a draft. No flags: list. --now: check now. --id <id> --text <new>: change the text. --off --id <id>: cancel. --again --id <id>: book a cancelled or never-sent one again.\n" +
+		"when-live --to <chat> --after <owner/repo#PR> --text <message> [--reply-to <id>] [--auto]: keep \"I'll message you once it is live\" without a GitHub issue: once that PR is merged and deployed to production, cs sends it (--auto, 10:00-22:00) or puts it in the WhatsApp window as a draft. No flags: list. --now: check now. --id <id> --text <new>: change the text. --off --id <id>: cancel. --again --id <id>: book a cancelled or never-sent one again.\n" +
 		"history [name|number] [-n 20]: what cs sent there, and from which Claude session (tile, session id, project).\n" +
 		"watching: chats whose replies go to a Claude tile. unwatch <name|number>: stop that (no name, inside a tile: all of its chats).\n" +
 		"calendar [connect|disconnect|status|task <name> <number> <what>]: where call tasks go. Replies never promise a call; only when a customer is still stuck after the guide (last option) cs books a 30-min \"Call <name>\" at your next free slot and tells the customer no time. connect = your Google Calendar (cs adds it there); always also a message to your own WhatsApp with an add-to-calendar link.\n" +
@@ -45,7 +45,7 @@ var whatsappCmd = &cobra.Command{
 		"leads [on|off|now]: lead follow-up: a chat about a project that went quiet 3+ days gets a nudge as a draft (never sent on its own); now = look today instead of at the next hourly check. No argument: the switch and the last week's follow-ups.\n" +
 		"link <chat> <project> [auto|draft|off]: tie a chat to a project so cs answers it (auto = simple answers go out; draft = always ask); project \"-\" unlinks.\n" +
 		"live [-n 30]: the live feed of auto-reply: messages in, typing, Sonnet's decision, what was sent and by which session. Keep it open in a terminal tile.\n" +
-		"autoreply [off|dry|on]: customer auto-reply (docs/whatsapp-support.md in each project). No argument: the switch, linked chats and what cs did in the last 24 h.\n" +
+		"autoreply [off|dry|on|only <project>]: customer auto-reply (docs/whatsapp-support.md in each project). No argument: the switch, linked chats and what cs did in the last 24 h.\n" +
 		"unlink: log cs out of WhatsApp (Ctrl+Space B links it again).",
 	Args: cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -416,12 +416,20 @@ var whatsappCmd = &cobra.Command{
 		case "calendar":
 			return calendarCmd(args[1:])
 		case "autoreply":
-			if len(args) > 1 {
+			if len(args) > 1 && args[1] == "only" {
+				if len(args) < 3 {
+					return fmt.Errorf("cs whatsapp autoreply only <project> [project…]  (all = every project)")
+				}
+				if err := whatsapp.SetAutoScope(args[2:]); err != nil {
+					return err
+				}
+			} else if len(args) > 1 {
 				if err := whatsapp.SetAutoMode(args[1]); err != nil {
 					return err
 				}
 			}
 			fmt.Println("auto-reply: " + whatsapp.AutoModeLabel(whatsapp.AutoMode()))
+			fmt.Println("for: " + whatsapp.ScopeLabel() + "  (cs whatsapp autoreply only <project> | all)")
 			for _, l := range whatsapp.ReadLinks() {
 				how := "linked by you"
 				if l.Auto {
@@ -997,7 +1005,7 @@ func whenLiveCmd(cmd *cobra.Command) error {
 		}
 		how := "as a draft for you to send"
 		if p.Auto {
-			how = "on its own (7:00-22:00)"
+			how = "on its own (10:00-22:00)"
 		}
 		fmt.Printf("booked again as %s: goes to %s %s once %s#%d is live\n", p.ID, p.Name, how, p.Repo, p.PR)
 		return nil
@@ -1083,7 +1091,7 @@ func whenLiveCmd(cmd *cobra.Command) error {
 	}
 	how := "puts it in the WhatsApp window as a ready draft (Enter sends)"
 	if auto {
-		how = "sends it on its own (7:00-22:00)"
+		how = "sends it on its own (10:00-22:00)"
 	}
 	fmt.Printf("booked %s: once %s#%d is merged and deployed to production, cs %s to %s.\n", p.ID, repo, pr, how, name)
 	fmt.Println("No issue needed; this tile can close. List: cs whatsapp when-live · cancel: cs whatsapp when-live --off --id " + p.ID)
