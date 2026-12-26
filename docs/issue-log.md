@@ -1073,3 +1073,11 @@ Entry format: what the user saw → cause → fix → guard (test or log line) �
 - **Playbook gap (Abhyasika repo):** its fee-reminder section stops mid-word ("Ta") and never says where the reminder switches are.
 - **14b removed from this Mac** (user, 2026-12-26). `cs transcribe` falls to `qwen2.5:7b`. Back: `ollama pull qwen2.5:14b`.
 - **Not moved:** `gai` (small 1.5b model, about 920 commits a day would use up the free allowance) and `cs transcribe` (any recording, stays on this Mac).
+
+### A new Abhyasika sign-up or enquiry got no message (2026-12-26)
+
+- **Seen:** a library signed up at 22:02 and got no personal welcome. cs had saved it as a lead, but everything had been paused since 20 Dec (`cs whatsapp pause`).
+- **Fix:** campaign on for sign-ups, auto-reply on for Abhyasika only (`session/whatsapp/scope.go`), all automatic messages 10:00-22:00. An unsaved number asking with a playbook `enquiry:` phrase used to be ignored; `enquiryLink` now links and answers it.
+- **Look for it:** `cs whatsapp status` (campaign mode, "paused since", last check) and `cs whatsapp autoreply` ("for: …").
+- **Watch out:** trial mode (`autoreply dry`) used to send 👍 reactions; it sends nothing now. Only the exact `enquiry:` phrases match; add more to the project's playbook if a stranger is missed.
+- **Test:** `TestAutoReplyOnlyForOneProject`, `TestStrangerAskingIsLinked`, `TestDryRunSendsNoReaction`, `TestNightSignupWelcomedAtTen`.
