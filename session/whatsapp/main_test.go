@@ -12,5 +12,13 @@ func TestMain(m *testing.M) {
 	// of this Mac's memory), and would now spend the free Cloudflare allowance.
 	ollamaURL = "http://127.0.0.1:1/api/generate"
 	cloudflareURL = "http://127.0.0.1:1/%s"
-	os.Exit(m.Run())
+	// a test that forgets its own home must not write in the user's live feed
+	home, err := os.MkdirTemp("", "cs-whatsapp-test")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("CLAUDE_SQUAD_HOME", home)
+	code := m.Run()
+	_ = os.RemoveAll(home)
+	os.Exit(code)
 }
