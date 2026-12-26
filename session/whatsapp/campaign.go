@@ -515,9 +515,9 @@ func morningOf(d time.Time) time.Time {
 	return time.Date(d.Year(), d.Month(), d.Day(), m/60, m%60, campRand.Intn(60), 0, ist)
 }
 
-// signupWelcomeEarly: a night sign-up's welcome may go from 08:00, two hours
-// before the campaign's own hours (replies held at night go at 07:00).
-const signupWelcomeEarly = 8 * 60
+// signupWelcomeEarly: a night sign-up's welcome goes from 10:00, like every
+// automatic message (08:00 until 2026-12-26, user: "not at morning 7").
+const signupWelcomeEarly = campStartMin
 
 func signupWelcomeHours(t time.Time) bool {
 	t = t.In(ist)
@@ -747,6 +747,11 @@ func (r *Runner) campaignTick(onWA onWhatsApp) {
 	settleCampaign()
 	dropTeammates(campTeam())
 	s := readCamp()
+	for k, l := range s.Leads { // only this copy: the others stay saved
+		if !inScope(k, l.Project) {
+			delete(s.Leads, k)
+		}
+	}
 	// A sign-up from the night is welcomed first thing in the morning, before
 	// the campaign's hours (user, 2026-12-16: Prashant signed up at 00:48; "at
 	// morning we should message, it is more easy to convert").
