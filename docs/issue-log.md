@@ -1061,3 +1061,15 @@ Entry format: what the user saw → cause → fix → guard (test or log line) �
 - **Not covered:** a tile's message was the last one out and the person writes about something else hours later ("Pohochaliye", 10 h after): cs can't tell, so it reopens. `cs whatsapp unwatch` stops a chat.
 - **Look for it:** `grep "not reopened" ~/.claude-squad/activity.log`; WhatsApp window feed: "you were writing there yourself: left to you".
 - **Test:** `TestReplyToUserKeepsTileClosed`, `TestReplyToUserInLinkedChatDrafts` (`session/whatsapp/reopen_test.go`).
+
+### Mac at 90% memory: the WhatsApp AI (2026-12-26)
+
+- **Seen:** 24 GB Mac at 90% memory and swapping. `ollama ps` showed `qwen2.5:14b`, 9.3 GB, loaded 31 times that day by WhatsApp replies and voice-note clean-up. The other big user was a 6.7 GB `tsc` in practice-stack (not cs).
+- **Fix:** with a Cloudflare login (`cs cloudflare login`) both jobs go to Cloudflare Workers AI and the local model is never loaded for them; on any failure Claude answers (`quickReply`, `cleanTranscript`).
+- **Watch out:** gemma and gpt-oss think before answering and that counts in `max_tokens`: gemma returned an empty answer until thinking was turned off. Ollama ran with a 4,096-token window, too small for the Abhyasika playbook (about 5,700 tokens).
+- **Found before staging:** the first prompt cut the playbook at 20,000 characters, so Abhyasika's "Never" rules were missing, and gemma invented a menu path ("Settings → Notices") for reminders. Now it gets the whole playbook and must say DRAFT when the path isn't written out. A reply cut off mid-way is never sent, a stalled call gives up after 20s, and `cs cloudflare` shows the last failure.
+- **Tests loaded it too:** `go test ./session/whatsapp` called the real local model on every run, so part of those 31 loads were test runs. `TestMain` now points both AIs at a dead address.
+- **Before turning auto-reply on:** gemma's labels were right on 33 made-up messages, but one how-to named the wrong box (Expired Plans for a pending fee). Fine as drafts, not proven for sending alone. gpt-oss-120b was worse: it invented buttons.
+- **Playbook gap (Abhyasika repo):** its fee-reminder section stops mid-word ("Ta") and never says where the reminder switches are.
+- **14b removed from this Mac** (user, 2026-12-26). `cs transcribe` falls to `qwen2.5:7b`. Back: `ollama pull qwen2.5:14b`.
+- **Not moved:** `gai` (small 1.5b model, about 920 commits a day would use up the free allowance) and `cs transcribe` (any recording, stays on this Mac).
