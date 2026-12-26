@@ -149,8 +149,8 @@ func pollUnlink(p unlinkPollMsg) tea.Cmd {
 			}
 			p.answered = "pr"
 			_ = session.SendKeys(p.name, keys...)
-		case isGaiPrompt(line) && line != p.answered:
-			p.answered = line
+		case isGaiPrompt(line) && promptKey(line) != p.answered:
+			p.answered = promptKey(line)
 			_ = session.PressEnter(p.name)
 		}
 		return p
