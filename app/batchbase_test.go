@@ -96,12 +96,35 @@ func TestIsGaiPromptBranchName(t *testing.T) {
 		"Branch name [dev] (n to abort):":                                    true,
 		"Create a PR for #585? [Y/n]":                                        true,
 		"Extra instructions for Claude (optional — Ctrl+V pastes an image):": true,
-		"On 'main' — a PR needs a feature branch.":                           false,
-		"Branch name is dev":                                                 false,
+		// The same question in tiles narrower than it (real captures).
+		"� Ctrl+V pastes an image): de (optional —":                  true,
+		"Extra instructions for Claude  image):  — Ctrl+V pastes an": true,
+		"image): tructions for Claude (optional — Ctrl+V pastes an":  true,
+		"On 'main' — a PR needs a feature branch.":                   false,
+		"Branch name is dev": false,
 	} {
 		if got := isGaiPrompt(line); got != want {
 			t.Errorf("isGaiPrompt(%q) = %v, want %v", line, got, want)
 		}
+	}
+}
+
+// A parked tile is only picked up again when nobody typed in it, and the
+// extra question counts as one question while its row changes.
+func TestExtraPromptUntouched(t *testing.T) {
+	for line, want := range map[string]bool{
+		extraPrompt: true,
+		"� Ctrl+V pastes an image): de (optional —": true,
+		"� Ctrl+V pastes an image): note oneonal —": false,
+		extraPrompt + " fix the header":             false,
+		"Create a PR for #585? [Y/n]":               false,
+	} {
+		if got := extraPromptUntouched(line); got != want {
+			t.Errorf("extraPromptUntouched(%q) = %v, want %v", line, got, want)
+		}
+	}
+	if promptKey(extraPrompt) != promptKey("� Ctrl+V pastes an image): note oneonal —") {
+		t.Error("typing the answer looks like a new question")
 	}
 }
 
