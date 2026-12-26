@@ -49,8 +49,8 @@ func TestDeliverReplies(t *testing.T) {
 	storeMessages(sagar,
 		Record{ID: "b", At: now.Add(time.Second), From: "Sagar", Text: "Its sorted now"},
 		Record{ID: "c", At: now.Add(2 * time.Second), From: "Sagar", Text: "Kal afternoon me"})
-	setRecordFor(sagar, "b", "cc_ps_3")
-	setRecordFor(sagar, "c", "cc_ps_3")
+	setRecordFor(sagar, "b", "cc_ps_3", false)
+	setRecordFor(sagar, "c", "cc_ps_3", false)
 	var got []string
 	old := typeInto
 	defer func() { typeInto = old }()
