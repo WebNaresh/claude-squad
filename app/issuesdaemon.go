@@ -75,6 +75,7 @@ func RunIssuesDaemon() error {
 	ready := map[string]bool{}       // projects already on a fresh base for their new batch
 	prSeen := map[string]time.Time{} // when each project last had an open PR of its own
 	saidBase := map[string]string{}  // last "not starting a new batch yet" reason logged
+	parkedDone := map[string]bool{}  // parked gai tiles already picked up again
 	limitDone := map[string]bool{}   // sessions already resumed after a usage limit
 	colored := loadColors()          // the /color cs gave each issue session ("" = the user's own)
 	comments := loadCommentState()   // GitHub comments already typed into issue tiles (issuecomments.go)
@@ -203,6 +204,11 @@ func RunIssuesDaemon() error {
 		delete(said, "reopen")
 		sessions, _, err := session.ListExternalSessions()
 		if err != nil {
+			continue
+		}
+		// A tile given up on earlier at gai's last question: finish it, or it
+		// holds a session slot for good.
+		if job = parkedJob(cfg.OpenProjects, sessions, parkedDone); job != nil {
 			continue
 		}
 		for _, p := range cfg.OpenProjects {
@@ -572,6 +578,31 @@ func gaiLastWords(screen string) string {
 	return strings.Join(keep, " | ")
 }
 
+// parkedJob returns an issue tile of an auto project that still waits at
+// gai's extra-instructions question after its job timed out, as a new job;
+// nil when there is none. Each tile once, and only with nothing typed in it.
+func parkedJob(open []string, sessions []*session.ExternalSession, done map[string]bool) *daemonJob {
+	for _, p := range open {
+		if !autoEnabled(p) {
+			continue
+		}
+		for _, e := range sessions {
+			n := session.IssueNumberOf(e.Name)
+			if e.Path != p || n == 0 || e.Status != "" || done[e.Name] ||
+				session.SessionAge(e.Name) < issueJobTimeout+time.Minute { // the window's own job may still be on it
+				continue
+			}
+			if line, alive := session.PaneLastLine(e.Name); !alive || !extraPromptUntouched(line) {
+				continue
+			}
+			done[e.Name] = true
+			logEvent("daemon: #%d in %s still waits at gai's last question; answering it", n, filepath.Base(p))
+			return &daemonJob{project: p, issue: session.Issue{Number: n}, name: e.Name, started: time.Now()}
+		}
+	}
+	return nil
+}
+
 // stepDaemonJob answers one gai job's questions; true when it is done
 // (Claude runs, gai stopped, or it timed out).
 func stepDaemonJob(j *daemonJob, issues []session.Issue) bool {
@@ -609,11 +640,11 @@ func stepDaemonJob(j *daemonJob, issues []session.Issue) bool {
 				alertUser(fmt.Sprintf("%s #%d: pick a PR in its tile", filepath.Base(j.project), j.issue.Number))
 			}
 		}
-	case isGaiPrompt(line) && line != j.answered:
-		j.answered = line
+	case isGaiPrompt(line) && promptKey(line) != j.answered:
+		j.answered = promptKey(line)
 		if strings.Contains(line, "Rewrite the PR title and body") && j.more {
 			_ = session.PressKeys(j.name, "n")
-		} else if note := siblingNote(j.project); note != "" && strings.HasPrefix(line, "Extra instructions for Claude") {
+		} else if note := siblingNote(j.project); note != "" && gaiExtraPrompt(line) {
 			_ = session.PressKeys(j.name, note) // a copy: stay in this folder
 		} else {
 			_ = session.PressEnter(j.name)
