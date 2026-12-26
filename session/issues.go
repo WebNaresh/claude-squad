@@ -777,6 +777,19 @@ func PaneLastLine(name string) (string, bool) {
 	return "", true
 }
 
+// SessionAge is how long ago a tmux session was created; 0 when unknown.
+func SessionAge(name string) time.Duration {
+	out, err := exec.Command("tmux", "display-message", "-p", "-t", "="+name+":", "#{session_created}").Output()
+	if err != nil {
+		return 0
+	}
+	at, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
+	if err != nil {
+		return 0
+	}
+	return time.Since(time.Unix(at, 0))
+}
+
 // PressEnter sends Enter to a tmux session.
 func PressEnter(name string) error {
 	LeaveCopyMode(name)
