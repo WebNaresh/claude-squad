@@ -57,7 +57,7 @@ func nudgeDue(recs []Record, now time.Time) bool {
 	return t != "?" && len([]rune(t)) > 3
 }
 
-// nudgeHours: the same 7:00-22:00 as every automatic message.
+// nudgeHours: the same 10:00-22:00 as every automatic message.
 func nudgeHours(t time.Time) bool { return replyHours(t) }
 
 // pauseNudges looks at campaign leads once a minute.
