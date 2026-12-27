@@ -198,7 +198,7 @@ func playbookEnquiry(project string) []string {
 // playbookList is a `key: a, b, c` line of the playbook, lower case.
 // never-say: words a campaign message may not contain (Go holds it).
 func playbookList(project, key string) []string {
-	b, err := os.ReadFile(filepath.Join(project, SupportDoc))
+	b, err := os.ReadFile(playbookPath(project))
 	if err != nil {
 		return nil
 	}
@@ -659,6 +659,8 @@ func campGuard(text, project string, key ...string) string {
 		}
 	}
 	switch {
+	case promptTalk(text):
+		return promptTalkNote
 	case TooLong(text):
 		return "too long"
 	case internalRe.MatchString(text):
@@ -1633,7 +1635,7 @@ func ownerStatus(project, phone string) (OwnerStatus, error) {
 func playbookRaw(project, key string) string {
 	// the whole file: playbookText is clipped for the prompt, and a key line
 	// past the clip was silently "" (abhyaiska #1356, 2026-12-15)
-	b, err := os.ReadFile(filepath.Join(project, SupportDoc))
+	b, err := os.ReadFile(playbookPath(project))
 	if err != nil {
 		return ""
 	}
