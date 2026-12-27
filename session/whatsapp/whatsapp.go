@@ -560,6 +560,9 @@ func (r *Runner) onEvent(evt any) {
 		cli, pairing := r.client, r.pairing
 		r.mu.Unlock()
 		if cli != nil && !pairing {
+			if r.onOwnChange(cli, e) {
+				return // you deleted or edited a message (corrections.go)
+			}
 			if !e.Info.IsFromMe && !e.Info.Timestamp.Before(r.connectedAt) {
 				// A reply in a chat no tile follows: back to the tile that
 				// last wrote there, if it's still open (sentlog.go).
@@ -576,6 +579,13 @@ func (r *Runner) onEvent(evt any) {
 				}
 			}
 			r.onMessage(cli, e)
+		}
+	case *events.DeleteForMe:
+		r.mu.Lock()
+		cli := r.client
+		r.mu.Unlock()
+		if cli != nil && e.IsFromMe && !e.FromFullSync {
+			r.corrected(sentKey(cli, e.ChatJID), e.MessageID, "", deletedForMe, e.Timestamp)
 		}
 	case *events.JoinedGroup, *events.GroupInfo:
 		r.chatsStale.Store(true) // a new or renamed group shows up for sends at once
