@@ -46,6 +46,7 @@ var whatsappCmd = &cobra.Command{
 		"link <chat> <project> [auto|draft|off]: tie a chat to a project so cs answers it (auto = simple answers go out; draft = always ask); project \"-\" unlinks.\n" +
 		"live [-n 30]: the live feed of auto-reply: messages in, typing, Sonnet's decision, what was sent and by which session. Keep it open in a terminal tile.\n" +
 		"autoreply [off|dry|on|only <project>]: customer auto-reply (docs/whatsapp-support.md in each project). No argument: the switch, linked chats and what cs did in the last 24 h.\n" +
+		"review [on|off|preview [project]|now|live <project>]: every Monday from 10:00 cs reads the replies its AI wrote and what happened to them, and files one GitHub issue per project (names and numbers left out) when something went wrong; a session then fixes the playbook through a PR. Replies keep the old playbook until that issue closes; live = use the edited file now. preview prints the issue without filing it; now = don't wait for Monday.\n" +
 		"unlink: log cs out of WhatsApp (Ctrl+Space B links it again).",
 	Args: cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -376,6 +377,8 @@ var whatsappCmd = &cobra.Command{
 			return campaignCmd(args[1:])
 		case "facts":
 			return factsCmd(args[1:])
+		case "review":
+			return reviewCmd(args[1:])
 		case "cache":
 			return cacheCmd(args[1:])
 		case "ollama":
@@ -1122,4 +1125,52 @@ func parseAfter(s string) (string, int, error) {
 		return here, n, nil
 	}
 	return here[:strings.Index(here, "/")+1] + repo, n, nil
+}
+
+// reviewCmd: the weekly review of the AI's replies (session/whatsapp/weekreview.go).
+func reviewCmd(args []string) error {
+	sub := ""
+	if len(args) > 0 {
+		sub = args[0]
+	}
+	switch sub {
+	case "":
+		for _, l := range whatsapp.ReviewStatus(time.Now()) {
+			fmt.Println(l)
+		}
+		return nil
+	case "now":
+		if err := whatsapp.RequestReview(); err != nil {
+			return err
+		}
+		fmt.Println("asked the runner to review now; watch it: cs whatsapp live")
+		return nil
+	case "on", "off":
+		whatsapp.SetReview(sub == "on")
+		fmt.Println(whatsapp.ReviewStatus(time.Now())[0])
+		return nil
+	case "live":
+		if len(args) < 2 {
+			return fmt.Errorf("cs whatsapp review live <project>")
+		}
+		if err := whatsapp.ReleasePlaybook(args[1]); err != nil {
+			return err
+		}
+		fmt.Println("replies use the project's own playbook file again")
+		return nil
+	case "preview":
+		for _, p := range whatsapp.TeachProjects() {
+			if len(args) > 1 && !strings.EqualFold(filepath.Base(p), args[1]) {
+				continue
+			}
+			fmt.Printf("===== %s (nothing is filed)\n", filepath.Base(p))
+			out, err := whatsapp.ReviewPreview("", p, time.Now())
+			if err != nil {
+				return err
+			}
+			fmt.Println(out)
+		}
+		return nil
+	}
+	return fmt.Errorf("cs whatsapp review [on | off | preview [project] | now | live <project>]")
 }
