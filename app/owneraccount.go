@@ -361,7 +361,7 @@ func answerOwnerDialogs(now time.Time) {
 			// "nothing was sent" line: no question opens until a message goes
 			// in. Send continue once; the question it opens is answered above.
 			text := ownerResend(lastLines(session.PaneHistory(name), 80))
-			if text == "" && ownerNoticeLast(screen) && resendHintIn(screen) {
+			if text == "" && ownerNoticeLast(screen) && resendHintShown(capturePane(name)) && !chatFinished(name) {
 				// The refused line scrolled away, but Claude's prompt asks to
 				// resend (#3729): the chat's own unanswered message, as → fills.
 				text = lastUnsentOf(name)
