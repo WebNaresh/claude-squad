@@ -537,7 +537,12 @@ func promptText(target string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	lines := strings.Split(string(out), "\n")
+	return promptTextIn(string(out))
+}
+
+// promptTextIn is promptText on a screen captured with its colours.
+func promptTextIn(screen string) (string, bool) {
+	lines := strings.Split(screen, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		if _, rest, ok := strings.Cut(lines[i], "❯"); ok && strings.TrimSpace(stripANSI(lines[i][:strings.Index(lines[i], "❯")])) == "" {
 			text := strings.TrimSpace(undimmedText(rest))
