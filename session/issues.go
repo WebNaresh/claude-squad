@@ -1,6 +1,7 @@
 package session
 
 import (
+	"claude-squad/remote"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -566,6 +567,9 @@ func listPRs(dir, state, limit string) ([]PRInfo, error) {
 func OpenInBrowser(url string) error {
 	if !strings.HasPrefix(url, "https://") {
 		return fmt.Errorf("not opening %q: not an https link", url)
+	}
+	if handled, err := remote.OpenURL(url); handled {
+		return err
 	}
 	opener := "xdg-open"
 	if runtime.GOOS == "darwin" {
