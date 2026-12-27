@@ -1,6 +1,8 @@
 package app
 
 import (
+	"claude-squad/remote"
+	"claude-squad/session"
 	"fmt"
 	"os"
 	"os/exec"
@@ -196,6 +198,9 @@ func openPath(p string) tea.Cmd {
 				return openFilesPage(p, imgs, "")()
 			}
 		}
+		if statErr == nil && remote.Connected() {
+			return openPathRemotely(p, st.IsDir())
+		}
 		if statErr == nil && (st.IsDir() || isImage(p)) {
 			cmd = exec.Command("open", p) // empty folder, or a PDF
 		} else if code, err := exec.LookPath("code"); err == nil {
@@ -209,6 +214,25 @@ func openPath(p string) tea.Cmd {
 		logEvent("opened %s", p)
 		return fmt.Errorf("opened %s", filepath.Base(p))
 	}
+}
+
+// openPathRemotely opens p on the Mac cs is being used from (cs remote).
+func openPathRemotely(p string, dir bool) error {
+	name := filepath.Base(p)
+	if dir {
+		return fmt.Errorf("%s is a folder on the other Mac; open it there", name)
+	}
+	var err error
+	if isImage(p) {
+		_, err = openRemotely(name, []session.SentBatch{{Files: []string{p}}}, p)
+	} else {
+		_, err = remote.OpenText(p)
+	}
+	if err != nil {
+		return fmt.Errorf("could not open %s: %w", name, err)
+	}
+	logEvent("opened a copy of %s on the connected Mac", p)
+	return fmt.Errorf("opened a copy of %s (edits are not sent back)", name)
 }
 
 func isImage(p string) bool {
