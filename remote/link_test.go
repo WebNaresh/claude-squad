@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -128,4 +129,52 @@ func TestClientRefuses(t *testing.T) {
 			t.Error(err)
 		}
 	}
+}
+
+// An argument that looks like an option stays data.
+func TestOsascriptArgsAreData(t *testing.T) {
+	if _, err := exec.LookPath("osascript"); err != nil {
+		t.Skip("macOS only")
+	}
+	out, err := osascript(`return (item 1 of argv) & "|" & (item 2 of argv)`, "-e", "on injected()\nend injected").CombinedOutput()
+	if got := strings.TrimSpace(string(out)); err != nil || got != "-e|on injected()\nend injected" {
+		t.Errorf("got %q, %v", got, err)
+	}
+}
+
+// The other Mac's word on a file's size is not trusted.
+func TestFetchIsCapped(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	fake := func(script string) {
+		if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := &client{host: "h", dir: t.TempDir()}
+	fake("printf hello")
+	p, err := c.fetch(File{Path: "/a/x.txt", Size: 5})
+	if b, _ := os.ReadFile(p); err != nil || string(b) != "hello" {
+		t.Errorf("fetch = %q %v", b, err)
+	}
+	if _, err := c.fetch(File{Path: "/a/short.txt", Size: 9}); err == nil {
+		t.Error("short file accepted")
+	}
+	if _, err := c.fetch(File{Path: "/a/neg.txt", Size: -1}); err == nil {
+		t.Error("negative size accepted")
+	}
+	fake("exec yes")
+	if _, err := c.fetch(File{Path: "/a/endless.txt", Size: 5}); err == nil || !strings.Contains(err.Error(), "more came") {
+		t.Errorf("endless file: %v", err)
+	}
+	started := time.Now()
+	if err := runCapped(exec.Command("sleep", "30"), io.Discard, 5, 200*time.Millisecond); err == nil || time.Since(started) > 5*time.Second {
+		t.Errorf("silent sender: %v after %s", err, time.Since(started))
+	}
+	_ = filepath.WalkDir(c.dir, func(p string, d os.DirEntry, _ error) error {
+		if strings.HasPrefix(d.Name(), ".part-") {
+			t.Errorf("left behind: %s", p)
+		}
+		return nil
+	})
 }
