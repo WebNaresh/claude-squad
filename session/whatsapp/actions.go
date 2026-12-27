@@ -79,7 +79,7 @@ func (r *Runner) sendAction(ctx context.Context, cli *whatsmeow.Client, jid type
 		// Own message: the sender is left empty.
 		_, err := cli.SendMessage(ctx, jid, cli.BuildRevoke(jid, types.EmptyJID, m.TargetID))
 		if err == nil {
-			updateRecord(chat, m.TargetID, "[deleted for everyone]")
+			updateRecord(chat, m.TargetID, deletedText)
 		}
 		return "", "", err
 	case "file":
