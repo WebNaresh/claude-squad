@@ -6,6 +6,7 @@ import (
 	"claude-squad/config"
 	"claude-squad/daemon"
 	"claude-squad/log"
+	"claude-squad/remote"
 	"claude-squad/session"
 	"claude-squad/session/git"
 	"claude-squad/session/tmux"
@@ -61,6 +62,11 @@ var (
 
 			release, err := config.AcquireLock()
 			if err != nil {
+				// Open for other Macs (cs remote): join that screen. Not from
+				// inside tmux, where cs could end up showing itself.
+				if os.Getenv("TMUX") == "" && remote.Hosted() {
+					return remote.Attach(truecolor())
+				}
 				return err
 			}
 			defer release()
