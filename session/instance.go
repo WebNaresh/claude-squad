@@ -2,6 +2,7 @@ package session
 
 import (
 	"claude-squad/log"
+	"claude-squad/remote"
 	"claude-squad/session/git"
 	"claude-squad/session/tmux"
 	"errors"
@@ -11,8 +12,6 @@ import (
 	"os"
 	"strings"
 	"time"
-
-	"github.com/atotto/clipboard"
 )
 
 type Status int
@@ -464,7 +463,7 @@ func (i *Instance) Pause() error {
 			log.ErrorLog.Print(err)
 		}
 		i.SetStatus(Paused)
-		_ = clipboard.WriteAll(i.gitWorktree.GetBranchName())
+		_ = remote.CopyText(i.gitWorktree.GetBranchName())
 		return i.combineErrors(errs)
 	}
 
@@ -508,7 +507,7 @@ func (i *Instance) Pause() error {
 	}
 
 	i.SetStatus(Paused)
-	_ = clipboard.WriteAll(i.gitWorktree.GetBranchName())
+	_ = remote.CopyText(i.gitWorktree.GetBranchName())
 
 	if err := i.combineErrors(errs); err != nil {
 		log.ErrorLog.Print(err)
