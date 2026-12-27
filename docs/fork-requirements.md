@@ -115,6 +115,10 @@ Source: the user's own description of their workflow (2026-10-01).
 - Terminals can't render images. Add an `i` key on the selected agent: list image files it produced/referenced and open the chosen one with macOS Quick Look (`qlmanage -p`) or `open`.
 - Image paths printed by agents should be cmd+clickable in the terminal.
 
+### 9. Use cs from another Mac — done (2026-12-27)
+
+User: cs runs on a Mac mini, used from a MacBook Air from anywhere, pasted images included. `cs remote <host>`: `docs/remote-access.md`.
+
 ## Out of scope
 - Electron / web dashboard.
 - Auto-merging PRs.
