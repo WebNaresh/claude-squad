@@ -9,14 +9,14 @@ import (
 	"syscall"
 )
 
-const lockFileName = "cs.lock"
+const UILock = "cs.lock"
 
 // AcquireLock makes sure only one cs window runs at a time. Two windows each
 // hold their own copy of the agent list and the last one to save wins, which
 // brings deleted agents back or drops new ones. It returns a release function,
 // or an error naming the process that already holds the lock.
 func AcquireLock() (release func(), err error) {
-	return acquire(lockFileName, "cs is already open in another window (process %d); use that one, or quit it first")
+	return acquire(UILock, "cs is already open in another window (process %d); use that one, or quit it first")
 }
 
 // IssuesDaemonLock is held by the background issue runner (cs --issues-daemon).
