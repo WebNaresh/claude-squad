@@ -346,3 +346,16 @@ func TestCopyDialogWrapped(t *testing.T) {
 		t.Fatalf("choice %q keys %v", choice, keys)
 	}
 }
+
+// An API error below the account notice (2.1.358 marks it "∷"): the chat went
+// on and failed for another reason, so nothing is sent again for the account.
+func TestOwnerNoticeThenAPIError(t *testing.T) {
+	screen := "❯ fix the invoice total\n\n∷ This session belongs to another account, so nothing was sent.\n\n" +
+		"∷ Copied to a@b.c.\n\n∷ API Error: The response stopped arriving.\n\n❯ Send a message to try again\n"
+	if ownerNoticeLast(screen) {
+		t.Error("the account notice still counts as last, above an API error")
+	}
+	if got := ownerResend(screen); got != "" {
+		t.Errorf("ownerResend = %q, want none", got)
+	}
+}
