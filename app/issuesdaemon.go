@@ -212,6 +212,7 @@ func RunIssuesDaemon() error {
 			continue
 		}
 		for _, p := range cfg.OpenProjects {
+			keepCopySkips(p)
 			if !autoEnabled(p) {
 				continue
 			}
