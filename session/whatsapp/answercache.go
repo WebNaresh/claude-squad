@@ -416,3 +416,24 @@ func CacheStats(project string) string {
 	}
 	return fmt.Sprintf("%d cached answers, %d total hits", live, totalHits)
 }
+
+// CacheForget removes the saved answer to message, and any with this reply:
+// you deleted or changed it, so it must not be given again.
+func CacheForget(project, message, reply string) {
+	if i := strings.Index(message, ")\n"); i >= 0 && strings.HasPrefix(message, "(replying to:") {
+		message = strings.TrimSpace(message[i+2:])
+	}
+	hash := questionHash(normalizeQuestion(message))
+	cacheMu.Lock()
+	defer cacheMu.Unlock()
+	all := readCache(project)
+	keep := all[:0:0]
+	for _, e := range all {
+		if e.Hash != hash && strings.TrimSpace(e.Reply) != strings.TrimSpace(reply) {
+			keep = append(keep, e)
+		}
+	}
+	if len(keep) < len(all) {
+		writeCache(project, keep)
+	}
+}
