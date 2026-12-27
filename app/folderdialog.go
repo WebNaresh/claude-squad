@@ -1,7 +1,9 @@
 package app
 
 import (
+	"claude-squad/remote"
 	"claude-squad/session/git"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,6 +14,18 @@ import (
 // ChooseProjectFolder opens the macOS folder chooser and returns the git
 // repository root of the folder picked. It returns "" if the user cancels.
 func ChooseProjectFolder() (string, error) {
+	// Used from another Mac (cs remote): the chooser would open here, where
+	// nobody sees it.
+	home, _ := os.UserHomeDir()
+	if typed, handled, err := remote.Ask("Project folder on the Mac running cs:", home+"/"); handled {
+		if errors.Is(err, remote.ErrCancelled) {
+			return "", nil
+		}
+		if err != nil {
+			return "", err
+		}
+		return typedProjectFolder(typed, home)
+	}
 	out, err := exec.Command("osascript", "-e",
 		`POSIX path of (choose folder with prompt "Add a project to claude-squad")`).Output()
 	if err != nil {
@@ -22,6 +36,23 @@ func ChooseProjectFolder() (string, error) {
 		return "", fmt.Errorf("folder chooser failed: %w", err)
 	}
 	folder := strings.TrimRight(strings.TrimSpace(string(out)), "/")
+	if root, err := git.RepoRoot(folder); err == nil {
+		return root, nil
+	}
+	return initProjectFolder(folder)
+}
+
+// typedProjectFolder is ChooseProjectFolder's answer for a typed path. It must
+// exist: a typo must not become a new project.
+func typedProjectFolder(typed, home string) (string, error) {
+	folder := strings.TrimSpace(typed)
+	if folder == "~" || strings.HasPrefix(folder, "~/") {
+		folder = home + folder[1:]
+	}
+	if st, err := os.Stat(folder); !filepath.IsAbs(folder) || err != nil || !st.IsDir() {
+		return "", fmt.Errorf("no folder %q on that Mac", typed)
+	}
+	folder = filepath.Clean(folder)
 	if root, err := git.RepoRoot(folder); err == nil {
 		return root, nil
 	}
