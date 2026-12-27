@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -73,6 +74,12 @@ type Draft struct {
 	// Tell: an open tile already on this work ask; sending the draft tells
 	// it instead of filing an issue (tilework.go).
 	Tell string `json:"tell,omitempty"`
+	// For the weekly review (weekreview.go). By: who wrote the reply. Free:
+	// why the free model's try was not used. Wrote: the AI's own text when
+	// you sent something else.
+	By    string `json:"by,omitempty"`
+	Free  string `json:"free,omitempty"`
+	Wrote string `json:"wrote,omitempty"`
 	// wait: how long the chat must stay quiet before Claude reads it
 	// (groupGrace for a client's untagged group message; else autoQuiet).
 	wait time.Duration
@@ -132,10 +139,11 @@ func UpdateDraft(id string, f func(*Draft)) error {
 			f(&all[i])
 		}
 	}
-	// Keep the list short: drop handled drafts older than a week.
+	// Keep the list short: drop handled drafts older than 15 days
+	// (the weekly review reads them; a late one looks 14 days back).
 	keep := all[:0]
 	for _, d := range all {
-		if d.State == "ready" || d.State == "writing" || time.Since(d.At) < 7*24*time.Hour {
+		if d.State == "ready" || d.State == "writing" || time.Since(d.At) < 15*24*time.Hour {
 			keep = append(keep, d)
 		}
 	}
@@ -184,6 +192,9 @@ func SendDraft(id, text string) error {
 	}
 	if d.ID == "" || d.State != "ready" {
 		return fmt.Errorf("that draft is gone or already handled")
+	}
+	if promptTalk(text) {
+		return fmt.Errorf("not sent: it " + promptTalkNote)
 	}
 	// A work ask's holding reply promises it will be done: file the issue
 	// and book its tile's auto-send first, so the promise is kept.
@@ -259,7 +270,12 @@ func SendDraft(id, text string) error {
 			appendContactLog(key, "you sent the call reply; "+done)
 		}
 	}
-	return UpdateDraft(id, func(x *Draft) { x.State, x.Reply = "sent", text })
+	return UpdateDraft(id, func(x *Draft) {
+		if strings.TrimSpace(text) != strings.TrimSpace(x.Reply) {
+			x.Wrote = x.Reply
+		}
+		x.State, x.Reply = "sent", text
+	})
 }
 
 // messageText is the text of a plain or extended text message ("" otherwise:
@@ -538,6 +554,7 @@ func (r *Runner) collect(d Draft) {
 			feed("   %s → cache hit! skipped Sonnet (%q)", d.Chat, clip(d.Message, 40))
 			// DRAFT not ANSWER: a cached reply might not fit this customer's
 			// exact context, so the developer reviews it before it goes out.
+			d.By = "a saved answer"
 			go r.decide(d, replyPlan{Kind: "DRAFT", Text: reply})
 			return
 		}
@@ -551,6 +568,7 @@ func (r *Runner) collect(d Draft) {
 				ollamaCountHit()
 				feed("   %s → %s answered (free): %s", d.Chat, quickName(), plan.Kind)
 				CacheSave(d.Project, d.Message, plan.Text, plan.Kind, false)
+				d.By = quickName()
 				r.decide(d, plan)
 				return
 			}
@@ -621,8 +639,8 @@ func (r *Runner) writeDraft(d Draft) {
 	}
 	start := time.Now()
 	out, err := writeReply(r.Claude, d)
-	if err == nil && toolTalk(out) {
-		out, err = writeReply(r.Claude, d) // it tried to open a file: once more
+	if err == nil && (toolTalk(out) || promptTalk(parsePlan(out).Text)) {
+		out, err = writeReply(r.Claude, d) // it tried to open a file, or echoed its instructions: once more
 		if err == nil && toolTalk(out) {
 			err = fmt.Errorf("Claude tried to open a file instead of answering")
 		}
@@ -653,6 +671,7 @@ func (r *Runner) writeDraft(d Draft) {
 	}
 	feed("   %s → Sonnet answered in %s: %s", d.Chat, time.Since(start).Round(time.Second), plan.Kind)
 	CacheSave(d.Project, d.Message, plan.Text, plan.Kind, true)
+	d.By = "Claude"
 	r.decide(d, plan)
 }
 
@@ -762,7 +781,7 @@ func fastClaudeArgsWithSystem(system, prompt string) []string {
 
 // playbookText is the project's support playbook, pasted into the prompt.
 func playbookText(project string) string {
-	b, err := os.ReadFile(filepath.Join(project, SupportDoc))
+	b, err := os.ReadFile(playbookPath(project))
 	if err != nil {
 		return ""
 	}
@@ -781,6 +800,18 @@ var claudeRetry = []time.Duration{20 * time.Second, time.Minute, 2 * time.Minute
 func toolTalk(out string) bool {
 	return strings.Contains(out, "<function_calls>") || strings.Contains(out, "<invoke") || strings.Contains(out, "antml:")
 }
+
+// promptTalkRe: our own instructions to the model, echoed into its reply.
+var promptTalkRe = regexp.MustCompile(`(?im:output format|exactly one label|label and REPLY line|^\W*(first|last) line is|^\W*react with (a |an )?(👍|thumbs?[ -]?up))` +
+	`|\b(REPLY|TITLE|SUMMARY|TELL|FOLLOWUP):|\bREPLY line\b|\bNO_REPLY\b` +
+	`|(?m:^\W*(ANSWER|DRAFT|WORK|CALL|REACT|NONE)\s*([:=].*)?$)`)
+
+// promptTalk: the reply holds instructions meant for the AI. "Output format
+// reminder: First line is exactly one label (ANSWER, REACT…" went to a client
+// after a good answer (2026-12-20).
+func promptTalk(text string) bool { return promptTalkRe.MatchString(text) }
+
+const promptTalkNote = "holds the AI's own instructions: remove them before sending"
 
 // claudeErr keeps what Claude printed (a usage-limit line) in the error.
 func claudeErr(err error, out []byte) error {
@@ -1074,19 +1105,29 @@ func quickReply(d Draft) (out string, usable bool) {
 	r, err := cloudflareChat(ctx, prompt, 600)
 	if err != nil {
 		feed("   %s → Cloudflare failed (%s), Sonnet answers", d.Chat, clip(err.Error(), 100))
+		noteFree(d, "it failed: "+err.Error())
 		return "", false
 	}
 	text, ok := usableReply(r.Text)
 	if !ok {
+		noteFree(d, "it was not sure, or its answer had no usable form")
 		return text, false
 	}
 	if plan := parsePlan(text); plan.Kind == "ANSWER" {
 		if why := checkAnswer(ctx, d, plan.Text); why != "" {
 			feed("   %s → the free answer failed its check (%s), Sonnet answers", d.Chat, clip(why, 100))
+			noteFree(d, "its answer failed the check: "+why)
 			return "", false
 		}
 	}
 	return text, true
+}
+
+// noteFree keeps why the free model's try was not used, for the weekly review.
+func noteFree(d Draft, why string) {
+	if d.ID != "" {
+		_ = UpdateDraft(d.ID, func(x *Draft) { x.Free = clip(why, 200) })
+	}
 }
 
 // checkAnswer reads a free answer against the playbook before it is used:
@@ -1174,6 +1215,9 @@ func usableReply(text string) (string, bool) {
 	// line instead of the strict format parsePlan expects. Normalize it.
 	text = normalizeOllamaOutput(text)
 	plan := parsePlan(text)
+	if promptTalk(plan.Text) {
+		return "", false // it echoed its instructions: Sonnet writes it
+	}
 	// Only use the free model for simple types. WORK/DRAFT/CALL need Sonnet quality.
 	switch plan.Kind {
 	case "ANSWER", "REACT", "NONE":
