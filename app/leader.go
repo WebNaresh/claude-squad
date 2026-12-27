@@ -1,13 +1,13 @@
 package app
 
 import (
+	"claude-squad/remote"
 	"claude-squad/session"
 	"claude-squad/session/whatsapp"
 	"claude-squad/ui"
 	"fmt"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/mattn/go-runewidth"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -137,9 +137,7 @@ func (m *home) copySelected() tea.Cmd {
 		if err != nil {
 			return err
 		}
-		cmd := exec.Command("pbcopy")
-		cmd.Stdin = strings.NewReader(text)
-		if err := cmd.Run(); err != nil {
+		if err := remote.CopyText(text); err != nil {
 			return fmt.Errorf("could not copy: %w", err)
 		}
 		logEvent("copied %d lines from %s", strings.Count(text, "\n")+1, e.Name)
