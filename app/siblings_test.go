@@ -144,3 +144,53 @@ func TestStripIgnoresCopysIssues(t *testing.T) {
 		t.Errorf("runner's queue: want %q in %q", want, got)
 	}
 }
+
+// A skip belongs to the repo: skipped in the copy, the original's runner must
+// not start it (practice-stack #4017-#4021), and taking it back in either
+// folder takes it back in both. Another repo keeps its own list.
+func TestSkipSharedByCopies(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CLAUDE_SQUAD_HOME", filepath.Join(root, "cs"))
+	a, b, solo := filepath.Join(root, "proj"), filepath.Join(root, "proj copy"), filepath.Join(root, "solo")
+	for d, url := range map[string]string{a: "https://github.com/o/r.git", b: "git@github.com:o/r.git", solo: "https://github.com/o/solo"} {
+		gitA(t, root, "init", "-q", d)
+		gitA(t, d, "remote", "add", "origin", url)
+	}
+	cfg := config.LoadConfig()
+	cfg.OpenProjects = []string{a, b, solo}
+	if err := config.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	// /skip writes only the file of the folder it runs in.
+	if err := os.MkdirAll(filepath.Dir(skippedFile(b)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(skippedFile(b), []byte("[4017, 4018]"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if s := readSkipped(a); !s[4017] || !s[4018] {
+		t.Fatalf("skipped in the copy, free in the original: %v", s)
+	}
+	if s := readSkipped(solo); len(s) != 0 {
+		t.Fatalf("another repo got the skips: %v", s)
+	}
+	// The runner's scan keeps them when the copy's tab is closed.
+	keepCopySkips(a)
+	cfg.OpenProjects = []string{a, solo}
+	if err := config.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if s := readSkipped(a); !s[4017] || !s[4018] {
+		t.Fatalf("skips lost with the copy's tab: %v", s)
+	}
+	cfg.OpenProjects = []string{a, b, solo}
+	if err := config.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	writeSkipped(a, []int{4018}) // #4017 taken back in the original
+	for _, p := range []string{a, b} {
+		if s := readSkipped(p); s[4017] || !s[4018] {
+			t.Fatalf("%s after taking #4017 back: %v", filepath.Base(p), s)
+		}
+	}
+}
