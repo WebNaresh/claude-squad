@@ -38,10 +38,12 @@ func TestCheckReport(t *testing.T) {
 
 func TestWhyNoSSH(t *testing.T) {
 	for out, want := range map[string]string{
-		"ssh: Could not resolve hostname mini: nodename nor servname provided": "Tailscale",
-		"ssh: connect to host mini port 22: Connection refused":                "Remote Login",
-		"ssh: connect to host mini port 22: Operation timed out":               "awake",
-		"me@mini: Permission denied (publickey,password).":                     "ssh-copy-id me@mini",
+		"ssh: Could not resolve hostname mini: nodename nor servname provided":   "Tailscale",
+		"ssh: connect to host mini port 22: Connection refused":                  "Remote Login",
+		"ssh: connect to host mini port 22: Operation timed out":                 "awake",
+		"No ED25519 host key is known for mini\nHost key verification failed.":   "fingerprint",
+		"REMOTE HOST IDENTIFICATION HAS CHANGED!\nHost key verification failed.": "ssh-keygen -R mini",
+		"me@mini: Permission denied (publickey,password).":                       "ssh-copy-id me@mini",
 	} {
 		if got := whyNoSSH(out, "me@mini", nil); !strings.Contains(got, want) {
 			t.Errorf("%q: %q lacks %q", out, got, want)
