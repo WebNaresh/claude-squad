@@ -159,3 +159,26 @@ func TestReviewFilesOnceAndHoldsPlaybook(t *testing.T) {
 		t.Fatalf("after the merge replies still read: %s", s)
 	}
 }
+
+func TestApprovedPlaybook(t *testing.T) {
+	project, _ := reviewHome(t)
+	file := filepath.Join(project, SupportDoc)
+	if err := holdPlaybook(project); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(heldPlaybook(project), []byte("# P\nold rule\nfact you approved\n"), 0o600)
+	merged := "# P\n## Always\nrule a\n## Never\nrule b\n"
+	for text, want := range map[string]bool{
+		merged:                       true,
+		merged + "fact you approved": true,
+		merged + "sneaked in":        false,
+		"# P\n## Always\nrule b\n## Never\nrule a\n": false, // moved to the other heading
+		"# P\n## Always\nrule a\n## Never\n":         false, // a merged rule is missing
+		"# P\nold rule\nfact you approved\n":         false, // not pulled yet
+	} {
+		_ = os.WriteFile(file, []byte(text), 0o600)
+		if approvedPlaybook(project, merged) != want {
+			t.Errorf("want %v for %q", want, text)
+		}
+	}
+}
