@@ -80,6 +80,8 @@ type Draft struct {
 	By    string `json:"by,omitempty"`
 	Free  string `json:"free,omitempty"`
 	Wrote string `json:"wrote,omitempty"`
+	// Fixed: when you deleted or edited it on WhatsApp (corrections.go).
+	Fixed time.Time `json:"fixed,omitzero"`
 	// wait: how long the chat must stay quiet before Claude reads it
 	// (groupGrace for a client's untagged group message; else autoQuiet).
 	wait time.Duration
