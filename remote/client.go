@@ -381,10 +381,40 @@ func (c *client) showFiles(q request) error {
 // maxFetch: bigger files stay on the home Mac.
 const maxFetch = 200 << 20
 
+// fetchFor is the longest one file may take.
+const fetchFor = 5 * time.Minute
+
+// runCapped writes cmd's output to w and stops it at more than size bytes or
+// after wait: the size the other Mac gave is only its word.
+func runCapped(cmd *exec.Cmd, w io.Writer, size int64, wait time.Duration) error {
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	late := time.AfterFunc(wait, func() { _ = cmd.Process.Kill() })
+	defer late.Stop()
+	n, err := io.Copy(w, io.LimitReader(out, size+1))
+	if err == nil && n > size {
+		err = fmt.Errorf("more came than the %d bytes announced", size)
+	}
+	if err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return err
+	}
+	return cmd.Wait()
+}
+
 // fetch copies a file from the home Mac, or finds the copy from last time.
 func (c *client) fetch(f File) (string, error) {
 	name := filepath.Base(f.Path)
 	if !filepath.IsAbs(f.Path) || name == "/" || name == "." || name == ".." {
+		return "", fmt.Errorf("not a file: %q", f.Path)
+	}
+	if f.Size < 0 {
 		return "", fmt.Errorf("not a file: %q", f.Path)
 	}
 	if f.Size > maxFetch {
@@ -405,8 +435,7 @@ func (c *client) fetch(f File) (string, error) {
 	}
 	defer os.Remove(tmp.Name())
 	cmd := c.ssh([]string{"cat -- " + shellQuote(f.Path)}, "-T")
-	cmd.Stdout = tmp
-	err = cmd.Run()
+	err = runCapped(cmd, tmp, f.Size, fetchFor)
 	st, serr := tmp.Stat()
 	_ = tmp.Close()
 	if err != nil {
@@ -498,12 +527,15 @@ function run(argv) {
   return png.writeToFileAtomically(argv[0], true) ? argv[0] : '';
 }`
 
+// osascript runs body with args as its argv. The "--" matters: without it an
+// argument "-e" from the other Mac would make the next one part of the script.
+func osascript(body string, args ...string) *exec.Cmd {
+	return exec.Command("osascript", append([]string{"-e", "on run argv", "-e", body, "-e", "end run", "--"}, args...)...)
+}
+
 // askHere shows a question on this Mac. Its words are arguments, never script.
 func askHere(question, suggested string) (string, error) {
-	out, err := exec.Command("osascript",
-		"-e", "on run argv",
-		"-e", `return text returned of (display dialog (item 1 of argv) default answer (item 2 of argv) with title "claude-squad")`,
-		"-e", "end run", question, suggested).Output()
+	out, err := osascript(`return text returned of (display dialog (item 1 of argv) default answer (item 2 of argv) with title "claude-squad")`, question, suggested).Output()
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) && strings.Contains(string(ee.Stderr), "-128") {
@@ -516,7 +548,7 @@ func askHere(question, suggested string) (string, error) {
 
 // tell shows a notification: the terminal itself is cs's screen.
 func tell(msg string) {
-	_ = exec.Command("osascript", "-e", "on run argv", "-e", `display notification (item 1 of argv) with title "cs remote"`, "-e", "end run", msg).Run()
+	_ = osascript(`display notification (item 1 of argv) with title "cs remote"`, msg).Run()
 }
 
 func run(name string, args ...string) error {
