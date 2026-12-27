@@ -32,3 +32,36 @@ func TestLastUnsentIn(t *testing.T) {
 		}
 	}
 }
+
+func TestTurnFinishedIn(t *testing.T) {
+	const (
+		tool    = `{"type":"assistant","message":{"stop_reason":"tool_use","content":[]}}` + "\n"
+		result  = `{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}` + "\n"
+		done    = `{"type":"assistant","message":{"stop_reason":"end_turn","content":[]}}` + "\n"
+		command = `{"type":"user","message":{"content":"<command-name>/remote-control</command-name>"}}` + "\n"
+		task    = `{"type":"user","message":{"content":"<task-notification>done</task-notification>"}}` + "\n"
+		refused = `{"type":"assistant","isApiErrorMessage":true,"message":{"stop_reason":"stop_sequence","content":[]}}` + "\n"
+	)
+	for _, c := range []struct {
+		name, in string
+		want     bool
+	}{
+		{"cut mid-task", tool + result + refused, false},
+		{"finished, command refused", tool + result + done + command + refused, true},
+		{"finished, background task reported", done + task + refused, false},
+		{"stopped with Esc", tool + result + `{"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}` + "\n" + refused, true},
+		{"empty", "", false},
+	} {
+		if got := turnFinishedIn(strings.NewReader(c.in)); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestLastUnsentSkipsInterruptMark(t *testing.T) {
+	in := `{"type":"user","message":{"content":"fix the total"}}` + "\n" +
+		`{"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}` + "\n"
+	if text, ok := lastUnsentIn(strings.NewReader(in)); ok {
+		t.Errorf("got %q, want nothing to resend", text)
+	}
+}
