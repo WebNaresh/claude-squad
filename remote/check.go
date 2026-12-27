@@ -23,7 +23,7 @@ func Check(host string, w io.Writer) error {
 	if err := CheckHost(host); err != nil {
 		return err
 	}
-	out, err := exec.Command("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=accept-new", "--", host,
+	out, err := exec.Command("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", host,
 		"/bin/zsh -lic "+shellQuote(checkScript)+" </dev/null").CombinedOutput()
 	facts := map[string]string{}
 	for _, l := range strings.Split(string(out), "\n") {
@@ -85,10 +85,12 @@ func whyNoSSH(out, host string, err error) string {
 		return "it is on, but Remote Login is off there (System Settings → General → Sharing)"
 	case has("timed out"), has("No route to host"), has("Host is down"):
 		return "no answer. Is it on and awake, and Tailscale connected on both?"
-	case has("Permission denied"):
-		return "it wants a password. Run once: ssh-copy-id " + host
 	case has("REMOTE HOST IDENTIFICATION HAS CHANGED"):
 		return "it is not the Mac ssh saw before under that name. If you reinstalled it: ssh-keygen -R " + host[strings.LastIndex(host, "@")+1:]
+	case has("Host key verification failed"):
+		return "ssh doesn't know that Mac yet. Run once: ssh " + host + " (say yes only if it is yours; its fingerprint: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub on that Mac)"
+	case has("Permission denied"):
+		return "it wants a password. Run once: ssh-copy-id " + host
 	}
 	return strings.TrimSpace(fmt.Sprintf("%s (%v)", strings.TrimSpace(out), err))
 }
