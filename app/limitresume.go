@@ -214,6 +214,13 @@ func isStep(l string) bool {
 	return strings.HasPrefix(l, "●") || strings.HasPrefix(l, "⏺")
 }
 
+// isNotice reports whether a line starts a notice from Claude Code itself:
+// "∷" since 2.1.358, a step mark before. Not part of isStep: "∷ Ran 8 stop
+// hooks" below a limit line doesn't mean Claude went on working.
+func isNotice(l string) bool {
+	return strings.HasPrefix(l, "∷") || isStep(l)
+}
+
 // isAccountSwitch reports whether line i starts Claude's notice that the
 // signed-in claude.ai account changed (the user ran /login for another
 // subscription): "Remote Control disconnected — signed-in claude.ai account
@@ -225,12 +232,12 @@ func isAccountSwitch(lines []string, i int) bool {
 	// output (a tile that read another tile's screen), which once made the
 	// runner type /remote-control into that tile too.
 	notice := strings.TrimRight(lines[i], " ")
-	if !isStep(notice) {
+	if !isNotice(notice) {
 		return false
 	}
 	for j := i + 1; j < len(lines) && j <= i+3; j++ {
 		next := strings.TrimSpace(lines[j])
-		if next == "" || isStep(next) {
+		if next == "" || isNotice(next) {
 			break
 		}
 		notice += " " + next
