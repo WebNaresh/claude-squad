@@ -22,6 +22,8 @@ func TestRightFillsLastOnResendHint(t *testing.T) {
 		{"hint: → fills", hint, "cc_x", right, "fix the invoice total"},
 		{"other hint", "❯ Once fixed, resend your message\n", "cc_x", right, "fix the invoice total"},
 		{"2.1.358 hint", "❯ Once fixed, send a message\n", "cc_x", right, "fix the invoice total"},
+		{"2.1.358 hint after a cut-off reply", "∷ API Error: The response stopped arriving. The\n  response above may be incomplete.\n\n❯ \x1b[2mSend a message to try again\x1b[0m\n", "cc_x", right, "fix the invoice total"},
+		{"reworded hint after a ∷ error", "● Answered Claude's questions:\n\n∷ API Error: The response stopped arriving.\n\n❯ \x1b[2mWhen ready, send another message\x1b[0m\n", "cc_x", right, "fix the invoice total"},
 		{"reworded hint, dim", "⏺ API Error: Connection refused\n❯ \x1b[7mW\x1b[0m\x1b[2mhen ready, send another message\x1b[0m\n", "cc_x", right, "fix the invoice total"},
 		{"wrapped in a narrow tile", "❯ Once fixed, send a\n  message\n─────\n", "cc_x", right, "fix the invoice total"},
 		{"suggestion to send a message: → stays", "⏺ Draft ready.\n❯ \x1b[2msend the message to Rajan\x1b[0m\n", "cc_x", right, ""},
