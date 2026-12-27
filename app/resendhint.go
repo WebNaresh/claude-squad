@@ -19,6 +19,7 @@ import (
 // 2.1.337, "send a message" from 2.1.358.
 var resendHints = []string{
 	"Once fixed, send a message",
+	"Send a message to try again",
 	"Resend your message to try again",
 	"Once fixed, resend your message",
 }
@@ -69,7 +70,7 @@ func resendHintShown(screen string) bool {
 }
 
 // sendFailedLast: the last thing in the chat is Claude's account notice or an
-// API error.
+// API error (2.1.358 marks errors "∷", not "⏺").
 func sendFailedLast(screen string) bool {
 	if ownerNoticeLast(screen) {
 		return true
@@ -77,7 +78,7 @@ func sendFailedLast(screen string) bool {
 	lines := strings.Split(screen, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		l := strings.TrimSpace(lines[i])
-		if strings.HasPrefix(l, "⏺") || strings.HasPrefix(l, "●") {
+		if isNotice(l) {
 			return strings.Contains(l, "API Error")
 		}
 	}
