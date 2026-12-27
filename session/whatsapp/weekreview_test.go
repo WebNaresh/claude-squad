@@ -134,13 +134,22 @@ func TestReviewFilesOnceAndHoldsPlaybook(t *testing.T) {
 		t.Fatalf("second issue: %v issues=%d comments=%d", err, len(bodies), comments)
 	}
 	// closed by hand, not merged: the edit still waits for you
-	issueDone = func(string, int) (bool, bool, error) { return true, false, nil }
+	issueDone = func(string, int) (bool, string, error) { return true, "", nil }
 	r.reviewTick(now)
 	if s := playbookText(project); strings.Contains(s, "NEW RULE") || len(readReview().Open) != 0 {
 		t.Fatalf("an unmerged edit went live: %s", s)
 	}
 	changeReview(func(s *reviewState) { s.Open[project] = 8 })
-	issueDone = func(string, int) (bool, bool, error) { return true, true, nil }
+	// merged, but the file here has a rule the PR did not
+	file := filepath.Join(project, SupportDoc)
+	now0, _ := os.ReadFile(file)
+	issueDone = func(string, int) (bool, string, error) { return true, string(now0), nil }
+	_ = os.WriteFile(file, append(append([]byte{}, now0...), "\nSNEAKED IN\n"...), 0o644)
+	r.reviewTick(now)
+	if s := playbookText(project); strings.Contains(s, "SNEAKED") || len(readReview().Open) != 1 {
+		t.Fatalf("an edit outside the merged PR went live: %s", s)
+	}
+	_ = os.WriteFile(file, now0, 0o644)
 	SetReview(false)
 	if !strings.Contains(ReviewStatus(now)[0], "OFF") {
 		t.Error("switched off, not shown")
