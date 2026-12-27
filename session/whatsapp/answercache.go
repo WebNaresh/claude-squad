@@ -69,7 +69,7 @@ var answerCachePath = func(project string) string {
 
 // playbookHash returns a hash of the project's support playbook file.
 func playbookHash(project string) string {
-	b, err := os.ReadFile(filepath.Join(project, SupportDoc))
+	b, err := os.ReadFile(playbookPath(project))
 	if err != nil {
 		return ""
 	}
@@ -97,7 +97,7 @@ func readCache(project string) []cacheEntry {
 
 // wholePlaybookHash is how caches were marked before 2026-12-26.
 func wholePlaybookHash(project string) string {
-	b, _ := os.ReadFile(filepath.Join(project, SupportDoc))
+	b, _ := os.ReadFile(playbookPath(project))
 	return hashText(string(b))
 }
 
@@ -293,7 +293,7 @@ var unsafeCacheRe = regexp.MustCompile(
 // marks entries that came from Sonnet (used by SonnetExamples to avoid
 // feeding Ollama's own answers back as "good examples").
 func CacheSave(project, message, reply, kind string, fromSonnet bool) {
-	if kind != "ANSWER" || strings.TrimSpace(reply) == "" {
+	if kind != "ANSWER" || strings.TrimSpace(reply) == "" || promptTalk(reply) {
 		return
 	}
 	if unsafeCacheRe.MatchString(linkRe.ReplaceAllString(reply, "")) || !playbookLinks(project, reply) {
