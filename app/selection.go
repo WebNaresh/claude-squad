@@ -1,10 +1,10 @@
 package app
 
 import (
+	"claude-squad/remote"
 	"claude-squad/session"
 	"claude-squad/ui/overlay"
 	"fmt"
-	"os/exec"
 	"regexp"
 	"strings"
 	"time"
@@ -275,9 +275,7 @@ func (m *home) finishSelection() tea.Cmd {
 	}
 	n := strings.Count(text, "\n") + 1
 	return func() tea.Msg {
-		cmd := exec.Command("pbcopy")
-		cmd.Stdin = strings.NewReader(text)
-		if err := cmd.Run(); err != nil {
+		if err := remote.CopyText(text); err != nil {
 			return fmt.Errorf("could not copy: %w", err)
 		}
 		logEvent("copied a %d-line selection", n)
