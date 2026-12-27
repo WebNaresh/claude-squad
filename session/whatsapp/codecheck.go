@@ -72,6 +72,10 @@ func (r *Runner) codeCheck(d Draft, key string, sentAt time.Time) {
 		feed("   %s → code check failed after %s: %s (answer it yourself)", d.Chat, took, clip(err.Error(), 80))
 		return
 	}
+	if deletedReply(d.ID) {
+		feed("   %s → code check done in %s; you deleted the reply it follows, nothing sent", d.Chat, took)
+		return
+	}
 	sure, reply, fact := parseCodeCheck(out)
 	if userRepliedSince(key, sentAt) {
 		feed("   %s → code check done in %s; you answered yourself, nothing sent", d.Chat, took)
