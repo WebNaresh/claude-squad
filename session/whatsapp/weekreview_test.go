@@ -85,9 +85,9 @@ func TestReviewFilesOnceAndHoldsPlaybook(t *testing.T) {
 	r := &Runner{Log: func(string, ...any) {}}
 	addDraft(Draft{ID: "a", JID: "a", Key: "a", Chat: "Olivia Library", From: "Olivia", Project: project, Message: "where", Reply: "there", State: "auto", At: now.Add(-time.Hour)})
 
-	oJudge, oFile, oTitle, oClosed, oComment, oStart := judgeWeekFn, fileIssue, issueByTitle, issueClosed, commentIssue, RequestIssueSession
+	oJudge, oFile, oTitle, oDone, oPriv, oComment, oStart := judgeWeekFn, fileIssue, issueByTitle, issueDone, repoPrivate, commentIssue, RequestIssueSession
 	defer func() {
-		judgeWeekFn, fileIssue, issueByTitle, issueClosed, commentIssue, RequestIssueSession = oJudge, oFile, oTitle, oClosed, oComment, oStart
+		judgeWeekFn, fileIssue, issueByTitle, issueDone, repoPrivate, commentIssue, RequestIssueSession = oJudge, oFile, oTitle, oDone, oPriv, oComment, oStart
 	}()
 	problems := ""
 	judgeWeekFn = func(string, string, []reviewCase) (reviewVerdict, error) {
@@ -104,6 +104,11 @@ func TestReviewFilesOnceAndHoldsPlaybook(t *testing.T) {
 		t.Fatalf("a good week filed an issue: %v %v", err, bodies)
 	}
 	problems = `{"cases":[1,99],"wrong":"Olivia at the library was told +91 98765 43210, see #12","fix":"say x@y.com","where":"playbook"}`
+	repoPrivate = func(string) error { return os.ErrPermission }
+	if _, err := r.reviewProject(project, now); err == nil || len(bodies) != 0 || fileExists(heldPlaybook(project)) {
+		t.Fatalf("filed in a repo that is not private: %v %v", err, bodies)
+	}
+	repoPrivate = func(string) error { return nil }
 	if _, err := r.reviewProject(project, now); err != nil || len(bodies) != 1 || starts != 1 {
 		t.Fatalf("not filed: %v %v", err, bodies)
 	}
@@ -128,7 +133,14 @@ func TestReviewFilesOnceAndHoldsPlaybook(t *testing.T) {
 	if _, err := r.reviewProject(project, now.Add(time.Minute)); err != nil || len(bodies) != 1 || comments != 1 {
 		t.Fatalf("second issue: %v issues=%d comments=%d", err, len(bodies), comments)
 	}
-	issueClosed = func(string, int) (bool, error) { return true, nil }
+	// closed by hand, not merged: the edit still waits for you
+	issueDone = func(string, int) (bool, bool, error) { return true, false, nil }
+	r.reviewTick(now)
+	if s := playbookText(project); strings.Contains(s, "NEW RULE") || len(readReview().Open) != 0 {
+		t.Fatalf("an unmerged edit went live: %s", s)
+	}
+	changeReview(func(s *reviewState) { s.Open[project] = 8 })
+	issueDone = func(string, int) (bool, bool, error) { return true, true, nil }
 	SetReview(false)
 	if !strings.Contains(ReviewStatus(now)[0], "OFF") {
 		t.Error("switched off, not shown")
