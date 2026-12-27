@@ -1,8 +1,8 @@
 package app
 
 import (
+	"claude-squad/remote"
 	"fmt"
-	"os/exec"
 	"regexp"
 	"strings"
 
@@ -83,9 +83,7 @@ func isCommandStart(l string) bool {
 // copyCommand puts a clicked command on the clipboard.
 func copyCommand(cmdText string) tea.Cmd {
 	return func() tea.Msg {
-		c := exec.Command("pbcopy")
-		c.Stdin = strings.NewReader(cmdText)
-		if err := c.Run(); err != nil {
+		if err := remote.CopyText(cmdText); err != nil {
 			return fmt.Errorf("could not copy: %w", err)
 		}
 		logEvent("copied a clicked command (%d chars)", len(cmdText))
