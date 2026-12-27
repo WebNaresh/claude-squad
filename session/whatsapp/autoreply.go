@@ -181,7 +181,7 @@ type playbook struct {
 }
 
 func readPlaybook(project string) playbook {
-	b, err := os.ReadFile(filepath.Join(project, SupportDoc))
+	b, err := os.ReadFile(playbookPath(project))
 	if err != nil {
 		return playbook{}
 	}
@@ -739,6 +739,9 @@ func (r *Runner) decide(d Draft, p replyPlan) {
 		key = d.JID
 	}
 	set := func(f func(*Draft)) { _ = UpdateDraft(d.ID, f) }
+	if d.By != "" {
+		set(func(x *Draft) { x.By = d.By }) // for the weekly review (weekreview.go)
+	}
 	log := func(what string) {
 		feed("   %s → %s", d.Chat, what)
 		appendContactLog(key, fmt.Sprintf("asked: %q → %s", clip(strings.ReplaceAll(d.Message, "\n", " / "), 80), what))
@@ -756,7 +759,7 @@ func (r *Runner) decide(d Draft, p replyPlan) {
 		}
 	}
 	if userRepliedSince(key, d.At) {
-		set(func(x *Draft) { x.State, x.Note = "dropped", "you replied yourself" })
+		set(func(x *Draft) { x.State, x.Note, x.Wrote = "dropped", "you replied yourself", p.Text })
 		feed("   %s → no reply: you answered yourself", d.Chat)
 		return
 	}
@@ -850,7 +853,7 @@ func (r *Runner) decide(d Draft, p replyPlan) {
 		waitWhileTyping(key, d.At) // they are still writing: answer the whole thing
 		humanPause(d, p.Text)
 		if userRepliedSince(key, d.At) {
-			set(func(x *Draft) { x.State, x.Note = "dropped", "you replied yourself" })
+			set(func(x *Draft) { x.State, x.Note, x.Wrote = "dropped", "you replied yourself", p.Text })
 			feed("   %s → no reply: you answered yourself", d.Chat)
 			return
 		}
@@ -877,6 +880,9 @@ func (r *Runner) decide(d Draft, p replyPlan) {
 		return
 	case recentTalk(key):
 		draft("you were talking in this chat in the last minute")
+		return
+	case promptTalk(p.Text):
+		draft(promptTalkNote)
 		return
 	case TooLong(p.Text) || InlineList(p.Text):
 		draft("too long to send on its own")
