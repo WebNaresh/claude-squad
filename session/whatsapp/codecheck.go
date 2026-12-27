@@ -78,7 +78,7 @@ func (r *Runner) codeCheck(d Draft, key string, sentAt time.Time) {
 		return
 	}
 	nd := Draft{ID: d.ID + "-check", JID: d.JID, Key: key, Chat: d.Chat, From: d.From, Message: d.Message,
-		Project: d.Project, At: time.Now(), State: "writing"}
+		Project: d.Project, At: time.Now(), State: "writing", By: "Claude (code check)"}
 	addDraft(nd)
 	if !sure || reply == "" {
 		_ = UpdateDraft(nd.ID, func(x *Draft) {
@@ -267,9 +267,17 @@ func addCheckedFact(project, fact string) error {
 	if fact == "" || project == "" {
 		return fmt.Errorf("empty")
 	}
-	p := filepath.Join(project, SupportDoc)
 	factMu.Lock()
 	defer factMu.Unlock()
+	if h := heldPlaybook(project); fileExists(h) {
+		// You approved this fact: live at once, also in the copy replies use
+		// while a weekly review waits to be merged.
+		_ = addFactTo(h, fact)
+	}
+	return addFactTo(filepath.Join(project, SupportDoc), fact)
+}
+
+func addFactTo(p, fact string) error {
 	b, err := os.ReadFile(p)
 	if err != nil {
 		return err
