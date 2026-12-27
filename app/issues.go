@@ -150,8 +150,10 @@ func writeIssueCache(project string, issues []session.Issue) {
 	}
 }
 
-// Skipped issues (unticked in the picker) are kept per project, so the
-// picker ticks the next ones instead next time.
+// Skipped issues are kept per project, but a skip belongs to the repo: copies
+// of one repo (session/siblings.go) share their issues, so a skip in one
+// holds in all of them. The five issues parked in "practice-stack copy" were
+// started an hour later in "practice-stack" (2026-12-27, #4017-#4021).
 func skippedFile(project string) string {
 	if f := issueCacheFile(project); f != "" {
 		return strings.TrimSuffix(f, ".json") + ".skipped.json"
@@ -159,27 +161,63 @@ func skippedFile(project string) string {
 	return ""
 }
 
+// readSkipped is project's skips plus those of its open copies: /skip writes
+// only the file of the folder it runs in.
 func readSkipped(project string) map[int]bool {
 	out := map[int]bool{}
-	data, err := os.ReadFile(skippedFile(project))
-	if err != nil {
-		return out
-	}
-	var nums []int
-	if json.Unmarshal(data, &nums) == nil {
-		for _, n := range nums {
-			out[n] = true
+	for _, p := range append([]string{project}, session.RepoSiblings(project)...) {
+		data, err := os.ReadFile(skippedFile(p))
+		if err != nil {
+			continue
+		}
+		var nums []int
+		if json.Unmarshal(data, &nums) == nil {
+			for _, n := range nums {
+				out[n] = true
+			}
 		}
 	}
 	return out
 }
 
-func writeSkipped(project string, nums []int) {
-	f := skippedFile(project)
-	if f == "" || os.MkdirAll(filepath.Dir(f), 0o755) != nil {
+// keepCopySkips saves the copies' skips in project's own file too, so they
+// still hold once a copy's tab is closed or its folder deleted.
+func keepCopySkips(project string) {
+	if len(session.RepoSiblings(project)) == 0 {
 		return
 	}
-	if data, err := json.Marshal(nums); err == nil {
+	var own []int
+	if data, err := os.ReadFile(skippedFile(project)); err == nil && json.Unmarshal(data, &own) != nil {
+		return // being written right now; the next scan has it
+	}
+	all := readSkipped(project)
+	n := len(own)
+	for _, i := range own {
+		delete(all, i)
+	}
+	for i := range all {
+		own = append(own, i)
+	}
+	if len(own) == n {
+		return
+	}
+	if data, err := json.Marshal(own); err == nil {
+		_ = os.WriteFile(skippedFile(project), data, 0o644)
+	}
+}
+
+// writeSkipped saves the list for project and its open copies, so taking a
+// skip back in one takes it back in all.
+func writeSkipped(project string, nums []int) {
+	data, err := json.Marshal(nums)
+	if err != nil {
+		return
+	}
+	for _, p := range append([]string{project}, session.RepoSiblings(project)...) {
+		f := skippedFile(p)
+		if f == "" || os.MkdirAll(filepath.Dir(f), 0o755) != nil {
+			continue
+		}
 		_ = os.WriteFile(f, data, 0o644)
 	}
 }
