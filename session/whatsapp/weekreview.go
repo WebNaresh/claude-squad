@@ -519,9 +519,9 @@ func ghOut(project string, args ...string) ([]byte, error) {
 	return out, nil
 }
 
-// approvedPlaybook: the project's file holds only what you approved: lines of
-// the held copy (it also gets the facts you OK) or of the merged version. A
-// rule that is in both must still be there. merged "" = nothing was merged.
+// approvedPlaybook: the project's file is the merged version, every line in
+// the same order, with at most extra lines the held copy also has (the facts
+// you OK go to both). merged "" = nothing was merged: it must be unchanged.
 func approvedPlaybook(project, merged string) bool {
 	h, err := os.ReadFile(heldPlaybook(project))
 	f, err2 := os.ReadFile(filepath.Join(project, SupportDoc))
@@ -531,27 +531,27 @@ func approvedPlaybook(project, merged string) bool {
 	if merged == "" {
 		return string(h) == string(f)
 	}
-	lines := func(s string) map[string]bool {
-		m := map[string]bool{}
+	lines := func(s string) (out []string) {
 		for _, l := range strings.Split(s, "\n") {
-			if l = strings.TrimSpace(l); l != "" {
-				m[l] = true
+			if l = strings.TrimRight(l, " \t\r"); l != "" {
+				out = append(out, l)
 			}
 		}
-		return m
+		return out
 	}
-	held, file, pr := lines(string(h)), lines(string(f)), lines(merged)
-	for l := range file {
-		if !held[l] && !pr[l] {
+	held := map[string]bool{}
+	for _, l := range lines(string(h)) {
+		held[l] = true
+	}
+	want := lines(merged)
+	for _, l := range lines(string(f)) {
+		if len(want) > 0 && l == want[0] {
+			want = want[1:]
+		} else if !held[l] {
 			return false
 		}
 	}
-	for l := range held {
-		if pr[l] && !file[l] {
-			return false
-		}
-	}
-	return true
+	return len(want) == 0
 }
 
 // ReviewPreview writes the issue for the last 7 days without filing it.
