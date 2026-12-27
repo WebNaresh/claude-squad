@@ -273,7 +273,7 @@ func ownerResend(screen string) string {
 			break
 		}
 		// Claude answered or did something since: not waiting on the account.
-		if strings.HasPrefix(l, "⏺") || strings.HasPrefix(l, "●") {
+		if isStep(l) || strings.HasPrefix(l, "∷ API Error") {
 			return ""
 		}
 	}
@@ -409,7 +409,7 @@ func ownerNoticeLast(screen string) bool {
 		if isOwnerNotice(lines, i) {
 			return true
 		}
-		if strings.HasPrefix(l, "⏺") || strings.HasPrefix(l, "●") {
+		if isStep(l) || strings.HasPrefix(l, "∷ API Error") {
 			return false
 		}
 	}
