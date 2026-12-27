@@ -1,6 +1,7 @@
 package app
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -74,6 +75,26 @@ func TestAccountSwitch(t *testing.T) {
 	// The tile /login ran in, notice pushed off its short screen.
 	if !remoteControlOff("❯ /login\n  ⎿  Login successful\n\n❯ \n") {
 		t.Error("/login finished here, but no switch seen")
+	}
+	// Claude Code 2.1.358 marks its own notices "∷" (2026-12-27).
+	marked := strings.Replace(notice, "⏺", "∷", 1)
+	if !remoteControlOff(limit + marked) {
+		t.Error("∷ notice, but no switch seen")
+	}
+	if !limitIsLast(limit + marked) {
+		t.Error("the ∷ switch notice counted as a new step after the limit")
+	}
+	if switched, _ := continuedAfterSwitch(marked); !switched {
+		t.Error("∷ notice, but no switch seen for the wrap-up limit")
+	}
+	if remoteControlOff(marked + "❯ /remote-control\n❯ /reload-plugins\n  ⎿  Reloaded\n\n❯ \n") {
+		t.Error("∷ notice already handled, but still seen as just switched")
+	}
+	if remoteControlOff("∷ Remote Control disconnected —\n∷ signed-in claude.ai\n\n❯ \n") {
+		t.Error("two ∷ notices joined into one")
+	}
+	if remoteControlOff("∷ Remote Control disconnected — Session creation failed — see debug log\n\n❯ \n") {
+		t.Error("another ∷ Remote Control notice seen as an account switch")
 	}
 	// Quoted in tool output, indented: not this tile's notice.
 	if remoteControlOff("⏺ Bash(tmux capture-pane)\n  ⎿  ok\n     ⏺ Remote Control disconnected — signed-in claude.ai\n\n❯ \n") {
