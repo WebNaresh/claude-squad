@@ -2,6 +2,7 @@ package app
 
 import (
 	"claude-squad/config"
+	"claude-squad/remote"
 	"claude-squad/session"
 	"crypto/sha1"
 	"fmt"
@@ -37,6 +38,17 @@ func openGallery(e *session.ExternalSession, focus string) tea.Cmd {
 		if len(batches) == 0 {
 			return fmt.Errorf("this session hasn't sent any files that still exist")
 		}
+		n := 0
+		for _, b := range batches {
+			n += len(b.Files)
+		}
+		if handled, err := openRemotely(e.Title(), batches, focus); handled {
+			if err != nil {
+				return err
+			}
+			logEvent("gallery opened on the connected Mac for %s: %d file(s)", e.Name, n)
+			return fmt.Errorf("opened %d image(s) in the browser", n)
+		}
 		dir, err := config.GetConfigDir()
 		if err != nil {
 			return err
@@ -55,10 +67,6 @@ func openGallery(e *session.ExternalSession, focus string) tea.Cmd {
 				return fmt.Errorf("could not open the gallery: %s", strings.TrimSpace(string(out)))
 			}
 		}
-		n := 0
-		for _, b := range batches {
-			n += len(b.Files)
-		}
 		logEvent("gallery opened for %s: %d file(s)", e.Name, n)
 		return fmt.Errorf("opened %d image(s) in the browser", n)
 	}
@@ -70,6 +78,13 @@ func openGallery(e *session.ExternalSession, focus string) tea.Cmd {
 func openFilesPage(target string, files []string, focus string) tea.Cmd {
 	name := filepath.Base(target)
 	return func() tea.Msg {
+		if handled, err := openRemotely(name, []session.SentBatch{{Files: files}}, focus); handled {
+			if err != nil {
+				return err
+			}
+			logEvent("image page opened on the connected Mac for %s: %d file(s)", name, len(files))
+			return fmt.Errorf("opened %d image(s) in the browser", len(files))
+		}
 		dir, err := config.GetConfigDir()
 		if err != nil {
 			return err
@@ -91,6 +106,27 @@ func openFilesPage(target string, files []string, focus string) tea.Cmd {
 		logEvent("image page opened for %s: %d file(s)", name, len(files))
 		return fmt.Errorf("opened %d image(s) in the browser", len(files))
 	}
+}
+
+// openRemotely shows the files on the Mac cs is being used from (cs remote).
+// handled is false when that is this Mac.
+func openRemotely(title string, batches []session.SentBatch, focus string) (handled bool, err error) {
+	if !remote.Connected() {
+		return false, nil
+	}
+	out := make([]remote.Batch, len(batches))
+	for i, b := range batches {
+		out[i].Caption = b.Caption
+		for _, f := range b.Files {
+			out[i].Files = append(out[i].Files, remote.File{Path: f})
+		}
+	}
+	return remote.OpenFiles(title, out, focus)
+}
+
+// GalleryPage is the gallery's HTML, for the Mac that `cs remote` runs on.
+func GalleryPage(title string, batches []session.SentBatch, focus string) string {
+	return galleryHTML(title, batches, focus)
 }
 
 // maxFolderImages keeps a clicked project folder from becoming a huge page.
