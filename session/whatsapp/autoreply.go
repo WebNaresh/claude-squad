@@ -1068,7 +1068,7 @@ func UndoAuto(id string) error {
 	if !res.OK {
 		return fmt.Errorf("not deleted: %s", res.Error)
 	}
-	return UpdateDraft(id, func(x *Draft) { x.State, x.Note = "undone", "deleted for everyone" })
+	return UpdateDraft(id, func(x *Draft) { x.State, x.Note, x.Fixed = "undone", "deleted for everyone", time.Now() })
 }
 
 // neverSaid: the word of the playbook's "never-say:" line the reply uses
