@@ -337,6 +337,7 @@ type Runner struct {
 	leadsAt    time.Time
 	campAt     time.Time // last campaign look (campaign.go)
 	pitchAt    time.Time // last weekly pitch-review look (pitchlearn.go)
+	reviewAt   time.Time // last weekly reply-review look (weekreview.go)
 	limitAt    time.Time // last look for drafts that failed on a Claude limit (limitretry.go)
 	limitRetry limitRetry
 	resumed    bool // resumeWaiting ran for this connection
@@ -477,6 +478,10 @@ func (r *Runner) step() {
 		if time.Since(r.pitchAt) > time.Hour || fileExists(pitchRequest()) {
 			r.pitchAt = time.Now()
 			go r.pitchLearnTick() // weekly pitch review (pitchlearn.go)
+		}
+		if time.Since(r.reviewAt) > time.Hour || fileExists(reviewRequest()) {
+			r.reviewAt = time.Now()
+			go r.reviewTick(time.Now()) // Monday: replies that went wrong become an issue (weekreview.go)
 		}
 		if r.campaignDue() {
 			r.campAt = time.Now()
