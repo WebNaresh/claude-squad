@@ -92,7 +92,11 @@ func (r *Runner) codeCheck(d Draft, key string, sentAt time.Time) {
 		appendContactLog(key, fmt.Sprintf("code check of %q: not sure, left a draft", clip(d.Message, 80)))
 		return
 	}
-	if why := leaky(reply + "\n" + fact); why != "" {
+	why := leaky(reply + "\n" + fact)
+	if why == "" && !playbookLinks(d.Project, reply) {
+		why = "it has a link that is not in the playbook"
+	}
+	if why != "" {
 		_ = UpdateDraft(nd.ID, func(x *Draft) {
 			x.State, x.Kind, x.Reply, x.Note = "ready", "DRAFT", reply, "code check answer held: "+why
 		})
@@ -206,18 +210,29 @@ func leaky(text string) string {
 	return ""
 }
 
-// parseCodeCheck reads "SURE" / "UNSURE", "REPLY: …", "FACT: …".
+// parseCodeCheck reads "SURE" / "UNSURE", "REPLY: …", "FACT: …". The reply
+// runs until FACT: keeping only its first line sent a customer "… Steps:"
+// and no steps (2026-12-28). One that still ends in ":" is unfinished, so it
+// is never sure; nor is one of several lines with no FACT: after it, where
+// Claude's own closing remark could be part of it.
 func parseCodeCheck(out string) (sure bool, reply, fact string) {
+	inReply, ended := false, false
 	for _, l := range strings.Split(out, "\n") {
 		t := strings.TrimSpace(strings.Trim(strings.TrimSpace(l), "*`"))
 		switch {
 		case t == "SURE":
-			sure = true
+			sure, inReply = true, false
 		case strings.HasPrefix(t, "REPLY:"):
-			reply = strings.TrimSpace(strings.TrimPrefix(t, "REPLY:"))
+			reply, inReply = strings.TrimSpace(strings.TrimPrefix(t, "REPLY:")), true
 		case strings.HasPrefix(t, "FACT:"):
-			fact = strings.TrimSpace(strings.TrimPrefix(t, "FACT:"))
+			fact, inReply, ended = strings.TrimSpace(strings.TrimPrefix(t, "FACT:")), false, true
+		case inReply:
+			reply += "\n" + strings.TrimRight(l, " \t\r")
 		}
+	}
+	reply = strings.TrimSpace(reply)
+	if strings.HasSuffix(reply, ":") || (strings.Contains(reply, "\n") && !ended) {
+		sure = false
 	}
 	if strings.EqualFold(fact, "none") {
 		fact = ""
@@ -235,7 +250,7 @@ func runCodeCheck(claude string, d Draft, key string) (string, error) {
 		"Output exactly:\n"+
 		"SURE or UNSURE (alone on the first line; SURE only if the code plainly shows it)\n"+
 		"REPLY: <the follow-up message, short, in the customer's language and tone from the conversation, starting like \"sir, check kiya:\"; "+
-		"say what it does and how they use it, no code words, no file names, no promise of a date, a call or a discount>\n"+
+		"say what it does and how they use it, at most 450 characters, steps as numbered lines, never end on \"Steps:\"; no code words, no file names, no promise of a date, a call or a discount>\n"+
 		"%s"+
 		"FACT: <one line in English for the playbook, e.g. \"Attendance: face scan or fingerprint on eSSL machines, or QR\", or none>",
 		d.Message, convo, playbookText(d.Project), leadTone(key))
