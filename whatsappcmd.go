@@ -27,7 +27,7 @@ var whatsappCmd = &cobra.Command{
 	Long: "status: is cs linked to WhatsApp (link: Ctrl+Space then B in cs).\n" +
 		"chats [name|number]: contacts and groups whose name or number contains it.\n" +
 		"read <name|number> [-n 20]: the chat's last messages (kept on this Mac since linking).\n" +
-		"send --to <name|number> --text <message>: send one message. A name must match one chat. --reply-to latest|<id> quotes that message (WhatsApp's Reply). In a group, \"@Siddhi\" or \"@Siddhi Bhosale\" becomes a real mention when one member matches. Replies come back to the Claude tile that sent (8 s after they stop typing); a send is refused when a newer message arrived since you last read the chat.\n" +
+		"send --to <name|number> --text <message> [--then <next message>]...: send one message, or up to 5 in a row with one command: all are checked first, a typing pause (3-12 s) goes between them, and the rest stops when they write meanwhile. More than 8 in 10 minutes with no answer is refused. A name must match one chat. --reply-to latest|<id> quotes that message (WhatsApp's Reply). In a group, \"@Siddhi\" or \"@Siddhi Bhosale\" becomes a real mention when one member matches. Replies come back to the Claude tile that sent (8 s after they stop typing); a send is refused when a newer message arrived since you last read the chat.\n" +
 		"transcribe <audio file>: a voice note saved from WhatsApp as text (whisper on this Mac; a Hindi note goes to Sarvam when a key is set, see status). Voice notes that arrive while linked are transcribed by themselves and shown by read.\n" +
 		"react --to <chat> [--emoji 👍] [--id <id>]: react to their latest message instead of replying (👍 🙏 🎉 👏 ✅ only, never ❤️).\n" +
 		"watch <name|number>: this Claude tile follows that chat without sending first (a group: every member's messages).\n" +
@@ -50,6 +50,9 @@ var whatsappCmd = &cobra.Command{
 		"unlink: log cs out of WhatsApp (Ctrl+Space B links it again).",
 	Args: cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if cmd.Flags().Changed("then") && args[0] != "send" {
+			return fmt.Errorf("--then works only with send; nothing was done (its text would be lost)")
+		}
 		switch args[0] {
 		case "status":
 			st := whatsapp.ReadStatus()
@@ -548,26 +551,40 @@ var whatsappCmd = &cobra.Command{
 			if to == "" || text == "" {
 				return fmt.Errorf("usage: cs whatsapp send --to <name|number> --text <message>")
 			}
-			// Longer than a person types on a phone: it reads as AI (user,
-			// 13 Dec 15:40: a 1,100-character brief to Prajakta).
-			if force, _ := cmd.Flags().GetBool("force"); !force && whatsapp.TooLong(text) {
-				return fmt.Errorf("not sent: %d characters is more than a person types on WhatsApp (max %d). Say the one thing that matters now, split the rest into 2-3 short messages, or put the detail in a file (send-file) / offer a call (--force sends it as is)", len([]rune(text)), whatsapp.MaxHumanLen)
+			more, _ := cmd.Flags().GetStringArray("then")
+			texts := append([]string{text}, more...)
+			force, _ := cmd.Flags().GetBool("force")
+			if len(texts) > whatsapp.MaxSeries {
+				return fmt.Errorf("not sent: %d messages in a row reads as spam (max %d). Join some of them", len(texts), whatsapp.MaxSeries)
 			}
-			// Several points crammed into one paragraph ("a) … b) … c) …"):
-			// unreadable on a phone (user, 13 Dec 14:22). Ask for line breaks.
-			if force, _ := cmd.Flags().GetBool("force"); !force && whatsapp.InlineList(text) {
-				return fmt.Errorf("not sent: several points in one paragraph. Put each point on its own numbered line (1. 2. 3.) with real line breaks, links on their own line, then ask again (--force sends it as is)")
+			// Every message is checked before the first goes out, so a set is
+			// never left half sent by a rule. Longer than a person types reads
+			// as AI (user, 13 Dec 15:40: a 1,100-character brief to Prajakta);
+			// points crammed in one paragraph are unreadable (13 Dec 14:22).
+			for i, t := range texts {
+				why := whatsapp.CheckText(t)
+				if why != "" && (!force || strings.TrimSpace(t) == "") {
+					if len(texts) > 1 {
+						why = fmt.Sprintf("message %d: %s", i+1, why)
+					}
+					return fmt.Errorf("not sent: %s", why)
+				}
 			}
 			// Customer rules (no call offers, no asking for their login,
 			// never-say words): no --force, the message is rewritten.
 			if jid, _, err := whatsapp.ResolveChat(to); err == nil {
-				if why := whatsapp.SendBlocked(jid, text); why != "" {
-					return fmt.Errorf("not sent: %s. Rewrite it, ask the user again, then send", why)
+				for _, t := range texts {
+					if why := whatsapp.SendBlocked(jid, t); why != "" {
+						return fmt.Errorf("not sent: %s. Rewrite it, ask the user again, then send", why)
+					}
+				}
+				if why := whatsapp.SpamBlocked(jid, len(texts)); why != "" && !force {
+					return fmt.Errorf("not sent: %s", why)
 				}
 			}
 			// A reply that came in after this session last read the chat:
 			// sending now would answer an older conversation.
-			if force, _ := cmd.Flags().GetBool("force"); !force {
+			if !force {
 				if jid, _, err := whatsapp.ResolveChat(to); err == nil {
 					if news := whatsapp.Unseen(whatsapp.CurrentTile(), jid); len(news) > 0 {
 						names := whatsapp.ReadNames()
@@ -580,8 +597,7 @@ var whatsappCmd = &cobra.Command{
 					}
 				}
 			}
-			var res whatsapp.Result
-			var err error
+			var quote *whatsapp.Record
 			if rt, _ := cmd.Flags().GetString("reply-to"); rt != "" {
 				// Quote one message: "latest" = their newest, else a message id
 				// (cs whatsapp read --ids shows them).
@@ -589,7 +605,6 @@ var whatsappCmd = &cobra.Command{
 				if rerr != nil {
 					return rerr
 				}
-				var quote *whatsapp.Record
 				recs := whatsapp.ReadMessages(jid)
 				for i := len(recs) - 1; i >= 0; i-- {
 					if (rt == "latest" && !recs[i].FromMe) || recs[i].ID == rt {
@@ -600,32 +615,58 @@ var whatsappCmd = &cobra.Command{
 				if quote == nil {
 					return fmt.Errorf("no message %q stored in %s (cs whatsapp read %q --ids lists them)", rt, name, to)
 				}
-				res, err = whatsapp.QueueReply(to, text, *quote, 30*time.Second)
-				if err == nil && res.OK {
+			}
+			var chat string
+			sent, err := whatsapp.SendSeries(texts, func(i int, t string, wait time.Duration) error {
+				var res whatsapp.Result
+				var err error
+				if quote != nil && i == 0 {
+					res, err = whatsapp.QueueReply(to, t, *quote, wait)
+				} else {
+					res, err = whatsapp.Queue(to, t, wait)
+				}
+				if err != nil {
+					return err
+				}
+				if !res.OK {
+					for _, m := range res.Matches {
+						fmt.Println("  " + m)
+					}
+					return fmt.Errorf("not sent: %s", res.Error)
+				}
+				chat = res.Chat
+				if quote != nil && i == 0 {
 					fmt.Printf("replying to %s's %s message: %q\n", whatsapp.DisplayFrom(quote.From, whatsapp.ReadNames()), quote.At.Local().Format("15:04"), quote.Text)
 				}
-			} else {
-				res, err = whatsapp.Queue(to, text, 30*time.Second)
-			}
+				if len(texts) > 1 {
+					fmt.Printf("sent %d of %d to %s\n", i+1, len(texts), res.Chat)
+				}
+				if len(res.Mentioned) > 0 {
+					fmt.Printf("mentioned: %s\n", strings.Join(res.Mentioned, ", "))
+				} else if strings.Contains(t, "@") {
+					fmt.Println("no @mention made: no group member matched the name after @, or two members share it (it went as plain text). Tag by number instead: @+91 90280 76388")
+				}
+				return nil
+			}, func() []whatsapp.Record {
+				jid, _, err := whatsapp.ResolveChat(to)
+				if force || err != nil {
+					return nil
+				}
+				return whatsapp.Unseen(whatsapp.CurrentTile(), jid)
+			})
 			if err != nil {
+				if sent > 0 {
+					return fmt.Errorf("%d of %d sent, the rest NOT sent: %w. Don't send the first %d again; read the chat, then send only what still fits", sent, len(texts), err, sent)
+				}
 				return err
 			}
-			if !res.OK {
-				for _, m := range res.Matches {
-					fmt.Println("  " + m)
-				}
-				return fmt.Errorf("not sent: %s", res.Error)
+			if len(texts) == 1 {
+				fmt.Printf("sent to %s\n", chat)
 			}
-			fmt.Printf("sent to %s\n", res.Chat)
 			if jid, _, err := whatsapp.ResolveChat(to); err == nil {
 				if g, ok := whatsapp.Allowed(whatsapp.CurrentTile(), jid); ok {
 					fmt.Printf("(auto-send on until %s)\n", g.Until.Local().Format("15:04"))
 				}
-			}
-			if len(res.Mentioned) > 0 {
-				fmt.Printf("mentioned: %s\n", strings.Join(res.Mentioned, ", "))
-			} else if strings.Contains(text, "@") {
-				fmt.Println("no @mention made: no group member matched the name after @, or two members share it (it went as plain text). Tag by number instead: @+91 90280 76388")
 			}
 		case "when-live":
 			return whenLiveCmd(cmd)
@@ -639,6 +680,7 @@ var whatsappCmd = &cobra.Command{
 func init() {
 	whatsappCmd.Flags().String("to", "", "contact or group name (must match one chat), or a phone number with country code")
 	whatsappCmd.Flags().String("text", "", "the message")
+	whatsappCmd.Flags().StringArray("then", nil, "send: the next message of the same set, after a typing pause (repeat it, 5 messages at most)")
 	whatsappCmd.Flags().IntP("n", "n", 20, "read: how many messages")
 	whatsappCmd.Flags().String("emoji", "👍", "react: 👍 🙏 🎉 👏 or ✅ (never ❤️); none removes your reaction")
 	whatsappCmd.Flags().String("id", "", "react: the message id (default: their latest message)")
