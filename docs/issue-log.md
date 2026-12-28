@@ -1107,3 +1107,13 @@ Entry format: what the user saw → cause → fix → guard (test or log line) �
 - **Cause:** `parseCodeCheck` kept only the line that starts with `REPLY:`; the lines after it were dropped.
 - **Fix:** the reply runs until `FACT:`. A reply that still ends in ":" is unfinished and becomes a draft, never sent on its own; so does one of several lines with no `FACT:` after it (Claude's own remark could be in it), and one with a link that is not in the playbook. The prompt asks for numbered lines within 450 characters.
 - **Guard:** `TestCodeCheckParse` cases for several lines and for "Steps:" at the end, `TestCodeCheckHoldsUnknownLink`.
+
+## "NOT SENT: the chat moved on" never cleared (2026-12-28, chat with a machine seller)
+
+- **Seen:** an abhyaiska tile read the chat and sent, and got NOT SENT for the user's own old phone messages, every time.
+- **Cause:** `MarkSeen` stored the time of the last message from *them*; `Unseen` also counts the user's own phone messages after that time, so reading never cleared them.
+- **Fix:** `newestSeen` (`session/whatsapp/watch.go`): seen covers their last message and the user's own from the phone (not cs's sends, or a message that crossed ours would never reach the tile), on read, on a tile's first send and on `watch`. A new message from either side still stops the send once.
+- **Guard:** `TestReadClearsOwnPhoneMessages`, `TestCrossingMessageIsNotSeen`.
+- **Same report, pacing (user: "multiple messages… stucking… should not spam… adding a delay is okay"):** a set of 3 was 3 separate `send` commands, so the false block left 1 of 3 sent. The runner's gap was a flat 3 s for all chats, and a send waited only 30 s for its turn, so the last of several could be taken back unsent.
+- **Fix:** `send --text A --then B --then C` (`session/whatsapp/series.go`, max 5): every message is checked before the first goes out, a typing pause of 3-12 s by length goes between messages to the same chat (kept by the runner for every sender; other chats don't wait for it), the rest stops when they write meanwhile, and the error says how many went. More than 8 in 10 minutes with no answer is refused. A send waits up to 90 s, a whole set 110 s (a session's command is killed at 2 min). Messages to one chat keep their order (`mustWait`). `--then` with anything but `send` is refused.
+- **Guard:** `TestSendSeries`, `TestTypingGap`, `TestTooSoon`, `TestMustWaitKeepsOrder`, `TestSpamBlocked`.
