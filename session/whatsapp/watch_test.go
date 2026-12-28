@@ -16,6 +16,46 @@ func watchHome(t *testing.T) {
 	_ = os.MkdirAll(Dir(), 0o700)
 }
 
+// The user's own later phone messages stop a send once; reading the chat
+// clears them. A chat already ending in them doesn't block a new watch.
+func TestReadClearsOwnPhoneMessages(t *testing.T) {
+	watchHome(t)
+	now := time.Now()
+	storeMessages(sagar,
+		Record{ID: "a", At: now.Add(-48 * time.Hour), From: "Sushant", Text: "ok"},
+		Record{ID: "b", At: now.Add(-24 * time.Hour), From: "me", FromMe: true, Text: "call me"})
+	WatchChat("cc_ab", "/r", sagar, "Sushant")
+	if n := len(Unseen("cc_ab", sagar)); n != 0 {
+		t.Fatalf("messages from before the watch block it: %d", n)
+	}
+	storeMessages(sagar, Record{ID: "c", At: now.Add(time.Second), From: "me", FromMe: true, Text: "tomorrow?"})
+	if n := len(Unseen("cc_ab", sagar)); n != 1 {
+		t.Fatalf("own new message: unseen = %d, want 1", n)
+	}
+	MarkSeen("cc_ab", sagar)
+	if n := len(Unseen("cc_ab", sagar)); n != 0 {
+		t.Fatalf("still unseen after read: %d", n)
+	}
+	storeMessages(sagar, Record{ID: "d", At: now.Add(2 * time.Second), From: "Sushant", Text: "yes"})
+	if n := len(Unseen("cc_ab", sagar)); n != 1 {
+		t.Fatalf("their answer after the read: unseen = %d, want 1", n)
+	}
+}
+
+// They wrote a moment before our message, and it reached cs after ours was
+// stored: still theirs to answer, not "seen" because our own is newer.
+func TestCrossingMessageIsNotSeen(t *testing.T) {
+	watchHome(t)
+	now := time.Now()
+	storeMessages(sagar, Record{ID: "a", At: now, From: "me", FromMe: true, ByCS: true, Text: "hello"})
+	watchSent("cc_ab", "/r", sagar, "Sagar", nil)
+	storeMessages(sagar, Record{ID: "b", At: now.Add(-2 * time.Second), From: "Sagar", Text: "wait"})
+	// deliverReplies skips what is older than Seen
+	if w, _ := getWatch(sagar, "cc_ab"); !now.Add(-2 * time.Second).After(w.Seen) {
+		t.Fatalf("our own message counts as seen: %s", w.Seen)
+	}
+}
+
 // A tile sends; the person answers twice. Unseen lists both until the tile
 // reads the chat, so a draft written before the second one isn't sent.
 func TestUnseenAfterSend(t *testing.T) {
