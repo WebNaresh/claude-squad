@@ -184,7 +184,7 @@ func adoptFromLog(chat string) string {
 	e := log[pick]
 	updateWatches(func(w map[string]Watch) {
 		w[wkey(chat, e.Tile)] = Watch{Chat: chat, Tile: e.Tile, Dir: e.Dir, Name: e.Name,
-			Sent: time.Now(), Seen: newestIncoming(chat)}
+			Sent: time.Now(), Seen: newestSeen(chat)}
 	})
 	return e.Tile
 }
