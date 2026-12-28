@@ -42,7 +42,7 @@ type Watch struct {
 	Dir  string    `json:"dir"`            // its folder (for the fallback draft)
 	Name string    `json:"name"`           // chat name, for the note
 	Sent time.Time `json:"sent"`           // last message the tile sent here
-	Seen time.Time `json:"seen,omitempty"` // newest incoming message the tile was shown
+	Seen time.Time `json:"seen,omitempty"` // newest message (theirs, or the user's from the phone) the tile was shown
 	// Alerted: when the tile was last told about replies (it may be drafting).
 	Alerted time.Time `json:"alerted,omitempty"`
 	// Tagged: members this tile tagged (user part of their id): their
@@ -130,13 +130,18 @@ func MarkSeen(tile, chat string) {
 	if tile == "" {
 		return
 	}
-	updateWatch(chat, tile, func(x *Watch) { x.Seen = newestIncoming(chat) })
+	updateWatch(chat, tile, func(x *Watch) { x.Seen = newestSeen(chat) })
 }
 
-func newestIncoming(chat string) time.Time {
+// newestSeen is the time of the chat's last message that Unseen could count:
+// theirs, or the user's own from the phone. With only theirs, a chat whose last
+// words were the user's own said NOT SENT forever, however often it was read
+// (2026-12-28). cs's own sends stay out: a message they wrote just before ours
+// but stored after it would count as seen, and never reach the tile.
+func newestSeen(chat string) time.Time {
 	var t time.Time
 	for _, r := range ReadMessages(chat) {
-		if !r.FromMe && r.At.After(t) {
+		if !(r.FromMe && r.ByCS) && r.At.After(t) {
 			t = r.At
 		}
 	}
@@ -182,7 +187,7 @@ func watchSent(tile, dir, chat, name string, tagged []string) {
 		k := wkey(chat, tile)
 		x, ok := w[k]
 		if !ok {
-			x = Watch{Chat: chat, Tile: tile, Seen: newestIncoming(chat)}
+			x = Watch{Chat: chat, Tile: tile, Seen: newestSeen(chat)}
 		}
 		x.Dir, x.Name, x.Sent = dir, name, time.Now()
 		if len(tagged) > 0 {
@@ -610,7 +615,7 @@ func dropDraftsAnsweredByUser(chat string, cli *whatsmeow.Client) int {
 func WatchChat(tile, dir, chat, name string) {
 	clearUnwatched(chat)
 	updateWatches(func(w map[string]Watch) {
-		w[wkey(chat, tile)] = Watch{Chat: chat, Tile: tile, Dir: dir, Name: name, Sent: time.Now(), Seen: newestIncoming(chat),
+		w[wkey(chat, tile)] = Watch{Chat: chat, Tile: tile, Dir: dir, Name: name, Sent: time.Now(), Seen: newestSeen(chat),
 			All: strings.HasSuffix(chat, "@"+types.GroupServer)}
 	})
 }
