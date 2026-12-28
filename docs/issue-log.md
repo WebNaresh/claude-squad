@@ -1100,3 +1100,10 @@ Entry format: what the user saw → cause → fix → guard (test or log line) �
 - **Cause:** 2 sessions were open and the background runner correctly queued 4 more (6). Four seconds later the weekly review's issue #4203 was queued as the 7th. It used the client work-ask request, which goes past the limit on purpose (2026-12-14, "start a session at once"), though no client waits on a weekly review. The log wrongly said "a client is waiting".
 - **Fix:** `RequestIssueSessionWhenFree` (`session/whatsapp/issuestart.go`): the request stays on disk until the project is under its limit and its PR has room, is counted again just before the tile opens, and is dropped if the issue was closed, skipped or started some other way. New findings on last week's still open issue (`Again`) start a session although it is on a PR. It lasts 7 days, the runner gives it the next free slot before other issues (`startOrder`), and `cs whatsapp review` says it waits. A client's own ask still starts at once, past the limit.
 - **Guard:** `TestReviewIssueWaitsForASlot`, `TestClientAskIgnoresTheLimit`, `TestIssueStartWaitsForASlot`, `TestWaitingReviewStartsFirst`, `TestReviewIssueOtherLimits`, `TestReviewStatusSaysItWaits`. activity.log: `whatsapp work ask: queued #N in <project> (weekly review, a slot is free)`.
+
+## A customer got "… Steps:" and no steps (2026-12-28 12:31)
+
+- **Seen:** an abhyaiska customer asked how to set up a fingerprint machine. The code check's answer went out on its own and ended at "Steps:".
+- **Cause:** `parseCodeCheck` kept only the line that starts with `REPLY:`; the lines after it were dropped.
+- **Fix:** the reply runs until `FACT:`. A reply that still ends in ":" is unfinished and becomes a draft, never sent on its own; so does one of several lines with no `FACT:` after it (Claude's own remark could be in it), and one with a link that is not in the playbook. The prompt asks for numbered lines within 450 characters.
+- **Guard:** `TestCodeCheckParse` cases for several lines and for "Steps:" at the end, `TestCodeCheckHoldsUnknownLink`.
