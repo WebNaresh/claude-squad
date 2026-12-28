@@ -608,7 +608,8 @@ func (r *Runner) reviewProject(project string, now time.Time) (string, error) {
 			return "", err
 		}
 		n := s.Open[project]
-		if n > 0 {
+		again := n > 0
+		if again {
 			err = commentIssue(project, n, "# "+title+"\n\n"+body)
 		} else if n, err = issueByTitle(project, title); err == nil && n == 0 {
 			n, err = fileIssue(project, title, body)
@@ -622,7 +623,7 @@ func (r *Runner) reviewProject(project string, now time.Time) (string, error) {
 		note += fmt.Sprintf(": issue #%d", n)
 		changeReview(func(s *reviewState) { s.Open[project] = n })
 		if _, open := projectTiles(project)[issueTile(project, n)]; !open {
-			RequestIssueSession(project, n, "weekly review")
+			RequestIssueSessionWhenFree(project, n, "weekly review", again)
 		}
 	}
 	changeReview(func(s *reviewState) { s.Done[project], s.Notes[project] = now, note })
@@ -697,6 +698,9 @@ func ReviewStatus(now time.Time) []string {
 		l := filepath.Base(p) + ": not reviewed yet"
 		if t := s.Done[p]; !t.IsZero() {
 			l = fmt.Sprintf("%s: %s, %s", filepath.Base(p), t.Local().Format("2 Jan 15:04"), s.Notes[p])
+		}
+		if n := s.Open[p]; n > 0 && WaitingForSlot(p)[n] {
+			l += " (waits for a free session slot and room on the PR, then starts first)"
 		}
 		if fileExists(heldPlaybook(p)) {
 			why := "its issue was closed without a merged PR"
