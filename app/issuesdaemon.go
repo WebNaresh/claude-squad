@@ -370,7 +370,7 @@ func RunIssuesDaemon() error {
 				n = min(n, 1) // one tile asks; the rest wait for its answer
 			}
 			// The picker's order: what people asked for before your own.
-			for _, is := range session.ByPriority(issues[p], session.Me(p), readPrefs(p).Pinned) {
+			for _, is := range startOrder(p, issues[p]) {
 				if n == 0 {
 					break
 				}
