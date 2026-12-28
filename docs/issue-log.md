@@ -1093,3 +1093,10 @@ Entry format: what the user saw → cause → fix → guard (test or log line) �
 - **Cause:** the model repeated its prompt after the reply, and `parsePlan` keeps every line after `REPLY:` as part of the reply. No guard looked for our own prompt words.
 - **Fix:** `promptTalk` (`session/whatsapp/drafts.go`). The free model's reply with them is thrown away and Claude writes it; Claude's is asked once more; if they are still there it is a draft, never sent on its own. Campaign messages and saved answers use the same check, and sending such a draft by hand is refused until the lines are removed.
 - **Guard:** `TestPromptTalk`, `TestPromptTalkNeverSent`.
+
+## 7 sessions with a limit of 6 (2026-12-28)
+
+- **Seen:** practice-stack showed "7/6 running" right after a restart; the user's limit is 6.
+- **Cause:** 2 sessions were open and the background runner correctly queued 4 more (6). Four seconds later the weekly review's issue #4203 was queued as the 7th. It used the client work-ask request, which goes past the limit on purpose (2026-12-14, "start a session at once"), though no client waits on a weekly review. The log wrongly said "a client is waiting".
+- **Fix:** `RequestIssueSessionWhenFree` (`session/whatsapp/issuestart.go`): the request stays on disk until the project is under its limit and its PR has room, is counted again just before the tile opens, and is dropped if the issue was closed, skipped or started some other way. New findings on last week's still open issue (`Again`) start a session although it is on a PR. It lasts 7 days, the runner gives it the next free slot before other issues (`startOrder`), and `cs whatsapp review` says it waits. A client's own ask still starts at once, past the limit.
+- **Guard:** `TestReviewIssueWaitsForASlot`, `TestClientAskIgnoresTheLimit`, `TestIssueStartWaitsForASlot`, `TestWaitingReviewStartsFirst`, `TestReviewIssueOtherLimits`, `TestReviewStatusSaysItWaits`. activity.log: `whatsapp work ask: queued #N in <project> (weekly review, a slot is free)`.
