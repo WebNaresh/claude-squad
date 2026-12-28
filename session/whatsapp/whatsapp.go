@@ -664,6 +664,7 @@ func (r *Runner) sendQueued(ctx context.Context, cli *whatsmeow.Client) {
 	out := filepath.Join(Dir(), "outbox")
 	files, _ := filepath.Glob(filepath.Join(out, "*.json"))
 	sort.Strings(files)
+	held := map[string]bool{} // chats in a typing pause (series.go)
 	for _, f := range files {
 		if time.Since(sentAt) < 3*time.Second {
 			return
@@ -671,6 +672,10 @@ func (r *Runner) sendQueued(ctx context.Context, cli *whatsmeow.Client) {
 		var m Outgoing
 		if err := readJSON(f, &m); err != nil {
 			continue
+		}
+		if j, _, _, err := resolve(ReadChats(), m.To); err == nil &&
+			mustWait(held, sentKey(cli, j), m, strings.TrimSuffix(filepath.Base(f), ".json"), time.Now()) {
+			continue // other chats go on
 		}
 		// Taken off the queue first: a crash mid-send never sends it twice.
 		if os.Remove(f) != nil {
@@ -703,6 +708,7 @@ func (r *Runner) sendQueued(ctx context.Context, cli *whatsmeow.Client) {
 			}
 			key := sentKey(cli, jid)
 			if m.Action == "file" {
+				chatSentAt[key] = sentAt
 				r.markChatRead(ctx, cli, jid) // sending a file answers the chat too
 			}
 			if id != "" {
@@ -775,6 +781,7 @@ func (r *Runner) sendQueued(ctx context.Context, cli *whatsmeow.Client) {
 			r.Log("whatsapp: send failed")
 			continue
 		}
+		chatSentAt[sentKey(cli, jid)] = sentAt
 		r.markChatRead(ctx, cli, jid) // before storing ours: "unread" = after our last message
 		storeMessages(sentKey(cli, jid), Record{ID: resp.ID, At: time.Now(), From: "me", FromMe: true, Text: m.Text, ByCS: true, Tile: m.Tile})
 		watchSent(m.Tile, m.Dir, jid.ToNonAD().String(), name, taggedIDs)
