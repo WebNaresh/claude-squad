@@ -154,6 +154,17 @@ func TestCodeCheckParse(t *testing.T) {
 	if s, _, f := parseCodeCheck("UNSURE\nREPLY: x\nFACT: none"); s || f != "" {
 		t.Error("unsure / none")
 	}
+	// the steps after the first line go out too (2026-12-28)
+	s, rep, f := parseCodeCheck("SURE\nREPLY: sir, ho jata hai. Steps:\n1. Entry & Exit kholo\n\n2. Add Device dabao\nFACT: Add Device")
+	if !s || rep != "sir, ho jata hai. Steps:\n1. Entry & Exit kholo\n\n2. Add Device dabao" || f != "Add Device" {
+		t.Errorf("several lines: %v %q %q", s, rep, f)
+	}
+	if s, _, _ := parseCodeCheck("SURE\nREPLY: sir, ho jata hai. Steps:\nFACT: x"); s {
+		t.Error("a reply that stops at Steps: counted as sure")
+	}
+	if s, _, _ := parseCodeCheck("SURE\nREPLY: sir, ho jata hai\n\nI checked the device list for this."); s {
+		t.Error("Claude's own remark after the reply counted as sure")
+	}
 	for text, want := range map[string]bool{
 		"face ka check karke batata hun sir": true,
 		"check karke steps bhejta hun":       true,
@@ -204,6 +215,28 @@ func TestCodeCheckUnsureDrafts(t *testing.T) {
 	if got == nil || got.State != "ready" || got.Reply != "sir, shayad hai" {
 		t.Errorf("draft: %+v", got)
 	}
+}
+
+// A link Claude made up is held for the developer, never sent on its own.
+func TestCodeCheckHoldsUnknownLink(t *testing.T) {
+	t.Setenv("CLAUDE_SQUAD_HOME", t.TempDir())
+	_ = os.MkdirAll(Dir(), 0o700)
+	old := runCodeCheckFn
+	runCodeCheckFn = func(string, Draft, string) (string, error) {
+		return "SURE\nREPLY: sir, ye lijiye https://amzn.to/madeup1\nFACT: none", nil
+	}
+	t.Cleanup(func() { runCodeCheckFn = old })
+	d := Draft{ID: "m2", JID: "919800000003@s.whatsapp.net", Chat: "Test", Message: "link do", Project: t.TempDir()}
+	(&Runner{}).codeCheck(d, d.JID, time.Now().Add(-time.Minute))
+	for _, x := range ReadDrafts() {
+		if x.ID == "m2-check" {
+			if x.State != "ready" || !strings.Contains(x.Note, "not in the playbook") {
+				t.Errorf("draft: %+v", x)
+			}
+			return
+		}
+	}
+	t.Error("no draft")
 }
 
 // The code check runs in a copy that holds only tracked source and docs.
