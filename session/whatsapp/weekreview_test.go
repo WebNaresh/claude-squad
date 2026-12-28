@@ -85,9 +85,9 @@ func TestReviewFilesOnceAndHoldsPlaybook(t *testing.T) {
 	r := &Runner{Log: func(string, ...any) {}}
 	addDraft(Draft{ID: "a", JID: "a", Key: "a", Chat: "Olivia Library", From: "Olivia", Project: project, Message: "where", Reply: "there", State: "auto", At: now.Add(-time.Hour)})
 
-	oJudge, oFile, oTitle, oDone, oPriv, oComment, oStart := judgeWeekFn, fileIssue, issueByTitle, issueDone, repoPrivate, commentIssue, RequestIssueSession
+	oJudge, oFile, oTitle, oDone, oPriv, oComment, oStart := judgeWeekFn, fileIssue, issueByTitle, issueDone, repoPrivate, commentIssue, RequestIssueSessionWhenFree
 	defer func() {
-		judgeWeekFn, fileIssue, issueByTitle, issueDone, repoPrivate, commentIssue, RequestIssueSession = oJudge, oFile, oTitle, oDone, oPriv, oComment, oStart
+		judgeWeekFn, fileIssue, issueByTitle, issueDone, repoPrivate, commentIssue, RequestIssueSessionWhenFree = oJudge, oFile, oTitle, oDone, oPriv, oComment, oStart
 	}()
 	problems := ""
 	judgeWeekFn = func(string, string, []reviewCase) (reviewVerdict, error) {
@@ -98,7 +98,12 @@ func TestReviewFilesOnceAndHoldsPlaybook(t *testing.T) {
 	fileIssue = func(_, title, body string) (int, error) { bodies = append(bodies, title+"\n"+body); return 7, nil }
 	issueByTitle = func(string, string) (int, error) { return 0, nil }
 	commentIssue = func(string, int, string) error { comments++; return nil }
-	RequestIssueSession = func(string, int, string) { starts++ }
+	RequestIssueSessionWhenFree = func(_ string, _ int, _ string, again bool) {
+		starts++
+		if again != (starts > 1) {
+			t.Errorf("start %d: again = %v", starts, again)
+		}
+	}
 
 	if _, err := r.reviewProject(project, now); err != nil || len(bodies) != 0 || fileExists(heldPlaybook(project)) {
 		t.Fatalf("a good week filed an issue: %v %v", err, bodies)
@@ -130,7 +135,7 @@ func TestReviewFilesOnceAndHoldsPlaybook(t *testing.T) {
 		t.Fatalf("replies read: %s", s)
 	}
 	// still open next week: a comment, not a second issue
-	if _, err := r.reviewProject(project, now.Add(time.Minute)); err != nil || len(bodies) != 1 || comments != 1 {
+	if _, err := r.reviewProject(project, now.Add(time.Minute)); err != nil || len(bodies) != 1 || comments != 1 || starts != 2 {
 		t.Fatalf("second issue: %v issues=%d comments=%d", err, len(bodies), comments)
 	}
 	// closed by hand, not merged: the edit still waits for you
