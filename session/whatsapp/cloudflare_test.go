@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -177,5 +178,98 @@ func TestDryRunSendsNoReaction(t *testing.T) {
 		if sent != want {
 			t.Errorf("%s: %d reactions sent, want %d", mode, sent, want)
 		}
+	}
+}
+
+// A dead connection: the first try never gets an answer. The second must go
+// on a new connection, and later calls must not go back to the dead one.
+// HTTP/2 as in real life, where a second request would share the first's.
+func TestCloudflareSilentAsksAgainOnANewConnection(t *testing.T) {
+	t.Setenv("CLAUDE_SQUAD_HOME", t.TempDir())
+	var mu sync.Mutex
+	var conns []string
+	dead := ""
+	s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		conns = append(conns, r.RemoteAddr)
+		hang := r.RemoteAddr == dead
+		mu.Unlock()
+		if r.ProtoMajor != 2 {
+			t.Errorf("not HTTP/2: %s", r.Proto)
+		}
+		if hang {
+			<-r.Context().Done()
+			return
+		}
+		w.Write([]byte(`{"choices":[{"message":{"content":"OK"}}]}`))
+	}))
+	s.EnableHTTP2 = true
+	s.StartTLS()
+	oldURL, oldSilent, oldTransport := cloudflareURL, cloudflareSilent, cloudflareTransport
+	cloudflareURL, cloudflareSilent = s.URL+"/%s", 200*time.Millisecond
+	cloudflareTransport = func() *http.Transport {
+		tr := oldTransport()
+		tr.TLSClientConfig = s.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+		return tr
+	}
+	cloudflareHTTP.Store(nil)
+	t.Cleanup(func() {
+		s.Close()
+		cloudflareURL, cloudflareSilent, cloudflareTransport = oldURL, oldSilent, oldTransport
+		cloudflareHTTP.Store(nil)
+	})
+	os.MkdirAll(Dir(), 0o700)
+	os.WriteFile(CloudflareKeyPath(), []byte(`{"account":"`+testAccount+`","token":"tok"}`), 0o600)
+	ask := func() {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if r, err := cloudflareChat(ctx, "hi", 50); err != nil || r.Text != "OK" {
+			t.Fatalf("got %+v %v", r, err)
+		}
+	}
+	ask()
+	mu.Lock()
+	dead = conns[0]
+	mu.Unlock()
+	ask() // silent on the old connection, answered on a new one
+	ask() // straight to the new one
+	mu.Lock()
+	defer mu.Unlock()
+	if len(conns) != 4 || conns[1] != dead || conns[2] == dead || conns[3] != conns[2] {
+		t.Fatalf("connections used: %v", conns)
+	}
+	b, _ := os.ReadFile(filepath.Join(Dir(), "live.log"))
+	if !strings.Contains(string(b), "on an old connection") || !strings.Contains(string(b), "second try answered") {
+		t.Fatalf("the feed doesn't say what happened: %s", b)
+	}
+}
+
+// A slow but healthy answer is kept, though the second try failed.
+func TestCloudflareSlowFirstAnswerIsKept(t *testing.T) {
+	fakeCloudflare(t, 200, "")
+	var mu sync.Mutex
+	calls := 0
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls++
+		n := calls
+		mu.Unlock()
+		if n > 1 {
+			w.WriteHeader(500)
+			return
+		}
+		time.Sleep(300 * time.Millisecond)
+		w.Write([]byte(`{"choices":[{"message":{"content":"slow"}}]}`))
+	}))
+	defer s.Close()
+	cloudflareURL = s.URL + "/%s"
+	oldSilent := cloudflareSilent
+	cloudflareSilent = 50 * time.Millisecond
+	defer func() { cloudflareSilent = oldSilent }()
+	os.MkdirAll(Dir(), 0o700)
+	os.WriteFile(CloudflareKeyPath(), []byte(`{"account":"`+testAccount+`","token":"tok"}`), 0o600)
+	if r, err := cloudflareChat(context.Background(), "hi", 50); err != nil || r.Text != "slow" {
+		t.Fatalf("got %+v %v", r, err)
 	}
 }
