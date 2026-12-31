@@ -858,6 +858,10 @@ func (r *Runner) decide(d Draft, p replyPlan) {
 			return
 		}
 	}
+	checkHeld, waiting := willCheckHeld(key, d.From, p.Text, time.Now()) // holdonce.go
+	if checkHeld == "" && p.Kind == "DRAFT" && madeUpClaim(p.Text) {
+		checkHeld, waiting = "says it saw the photo or that work is going on, but nothing shows that", true
+	}
 	switch {
 	case p.Kind == "DRAFT" && mode != "auto":
 		draft("")
@@ -877,6 +881,19 @@ func (r *Runner) decide(d Draft, p replyPlan) {
 		return
 	case moreWaiting(key):
 		draft("more messages came while writing")
+		return
+	case checkHeld != "" && p.Kind != "WORK": // a work ask is still filed below
+		draft(checkHeld)
+		feed("   %s → held: %s", d.Chat, checkHeld)
+		// also when you were typing there: you may have walked away, then
+		// the reminder tells you (remindWaiting)
+		set(func(x *Draft) { x.Waiting = time.Now() })
+		if waiting {
+			r.alertWaiting(d, " is waiting for your answer")
+			if codeCanTell(d, p.Text) { // no second "will check", but still look
+				go r.codeCheck(d, key, time.Now())
+			}
+		}
 		return
 	case recentTalk(key):
 		draft("you were talking in this chat in the last minute")
@@ -974,6 +991,17 @@ func (r *Runner) decide(d Draft, p replyPlan) {
 			_ = changeAuto(func(s *autoState) { s.Issues = append(s.Issues, stamp{Chat: key, At: time.Now(), Issue: n}) })
 			RequestIssueSession(d.Project, n, d.Chat)
 		}
+		if checkHeld != "" { // the work is on its way; only the line is held
+			set(func(x *Draft) {
+				x.State, x.Kind, x.Reply, x.Issue, x.Tile, x.Note = "ready", p.Kind, p.Text, n, tile, "work handed over; reply held: "+checkHeld
+			})
+			log("work handed over, reply held for you: " + checkHeld)
+			set(func(x *Draft) { x.Waiting = time.Now() })
+			if waiting {
+				r.alertWaiting(d, " is waiting for your answer")
+			}
+			return
+		}
 		id, err := sendText(d, p.Text)
 		if err != nil {
 			set(func(x *Draft) {
@@ -1041,12 +1069,21 @@ func (r *Runner) decide(d Draft, p replyPlan) {
 		x.State, x.Kind, x.Reply, x.SentID, x.Note = "auto", p.Kind, p.Text, id, note
 	})
 	log("auto-replied: " + p.Text)
+	if held, ok := strings.CutSuffix(d.ID, "-check"); ok { // the code check answered a held one
+		_ = UpdateDraft(held, func(x *Draft) {
+			if x.State == "ready" {
+				x.State, x.Note = "dropped", "the code check answered"
+			}
+		})
+	}
 	r.Log("whatsapp: auto-replied (%d chars)", len([]rune(p.Text)))
 	// "check karke batata hun" went out: check the code and follow up
 	// (codecheck.go). Not for work asks (an issue and a session take them)
 	// nor a reply that is itself a code check's answer.
-	if p.Kind != "WORK" && comment == 0 && !strings.HasSuffix(d.ID, "-check") && holdingReply(p.Text) {
+	if p.Kind != "WORK" && comment == 0 && !strings.HasSuffix(d.ID, "-check") && codeCanTell(d, p.Text) {
 		go r.codeCheck(d, key, time.Now())
+	} else if p.Kind != "WORK" && willCheckLine(p.Text) {
+		r.alertWaiting(d, " was told you'll check") // nothing else follows it up
 	}
 }
 
