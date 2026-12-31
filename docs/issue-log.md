@@ -34,6 +34,7 @@ Entry format: what the user saw → cause → fix → guard (test or log line) �
 - **Saw:** each tile's top-right corner pushed one column right of the tile below.
 - **Cause:** the title-in-border line was one column wider than the tile.
 - **Guard:** `TestRenderTileWidth`, `TestBoxWidths` (`ui/grid_tile_test.go`).
+- **Came back (2026-12-30): tiles drawn over each other.** The badge "⚠ same conversation open in 2 tiles · close one" had no short form and nothing capped the tags, so the top border outgrew the tile, the name was cut to nothing and every tile to the right shifted. The old test set no stage, model or run time. Now the tags give way in order (state, model's [1m], run time, model) and are cut as a last resort; a narrow tile says "⚠ open twice" and keeps its name and issue number. Guard: `TestRenderTileWidthWithTags` (every width 12–120), `TestDupTileKeepsItsName`.
 
 ### Key hints wrapping onto a second line
 - **Saw:** the issue picker's hints wrapped, "esc cancel" missing.
@@ -495,6 +496,7 @@ Entry format: what the user saw → cause → fix → guard (test or log line) �
 - **Cause:** (1) one click on "↺ reopen" in Recently closed came as two mouse events; activity.log 13:07:14.707 and .722 "reopening cc_practice-stack (06862012…)" twice, so two `claude --resume` of the same session (`cc_practice-stack`, `cc_practice-stack_2`). (2) Closing a tile hid every tile with its session ID for 20s (`closedKeys` "sid:"), so the other tile vanished too.
 - **Fix:** a session reopened in the last 10s isn't reopened again (`reopenHold`, `app/recentclosed.go`). A closed tile is hidden by session ID only when no other tile has that conversation; then only its exiting Claude (a view-only `pid-N` row) is hidden by it (`hideClosed`, `ghostKey`, `app/terminal.go`). Closing a reopened session lifts the 10s hold.
 - **Guard:** `TestReopenOnceAndCloseOne`; activity.log shows one "reopening …" per click.
+- **Came back (2026-12-30, #4237):** its session had written to two WhatsApp chats and was closed. A reply in the group reopened it as `cc_web` (10:04), a reply in the direct chat reopened it again as `cc_practice-stack_2` (12:01), because each chat's watch still named the old tile. `ResumeSession` (`session/external.go`) now returns the tile that already runs the conversation, for all callers: WhatsApp replies, Recently closed, tiles lost in a restart. The live feed then says "is open as X now", not "was closed: reopened". Guard: `TestResumeReusesOpenConversation`, `TestReplyToOpenConversationSaysSo`.
 
 ### Closed tile came back as "view only" and W refused to close it (#3253, 2026-11-14)
 - **Saw:** admin-users-export-feedback-#3253 closed with W at 20:13:09; at 20:13:29 it was back as `pid-11997 … (own terminal · view only)`, and W said "runs in its own terminal window; close it there". There was no such window.
