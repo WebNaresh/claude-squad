@@ -1119,3 +1119,11 @@ Entry format: what the user saw → cause → fix → guard (test or log line) �
 - **Same report, pacing (user: "multiple messages… stucking… should not spam… adding a delay is okay"):** a set of 3 was 3 separate `send` commands, so the false block left 1 of 3 sent. The runner's gap was a flat 3 s for all chats, and a send waited only 30 s for its turn, so the last of several could be taken back unsent.
 - **Fix:** `send --text A --then B --then C` (`session/whatsapp/series.go`, max 5): every message is checked before the first goes out, a typing pause of 3-12 s by length goes between messages to the same chat (kept by the runner for every sender; other chats don't wait for it), the rest stops when they write meanwhile, and the error says how many went. More than 8 in 10 minutes with no answer is refused. A send waits up to 90 s, a whole set 110 s (a session's command is killed at 2 min). Messages to one chat keep their order (`mustWait`). `--then` with anything but `send` is refused.
 - **Guard:** `TestSendSeries`, `TestTypingGap`, `TestTooSoon`, `TestMustWaitKeepsOrder`, `TestSpamBlocked`.
+
+## Cloudflare timed out after 20s, Sonnet answered instead (2026-12-29)
+
+- **Seen:** 6 "Cloudflare failed … context deadline exceeded" in one evening (18:06, 19:50-19:56, 20:01).
+- **Cause:** the four at 19:50-19:56 were weak Wi-Fi (signal -71 to -81; GitHub and WhatsApp failed too). 18:06 and 20:01 were on strong Wi-Fi while Sonnet answered in 7-10s: probably a dead connection cs kept reusing, not proven.
+- **Fix:** no answer in 6s → cs asks once more on a new connection and leaves the old one (`cloudflareAskTwice`, `session/whatsapp/cloudflare.go`). The first try keeps running, because a long answer can take over 6s; the first good answer wins. Replies still go to Sonnet after 20s in total. It can't help when the Wi-Fi itself is down.
+- **Look for it:** `grep "Cloudflare silent\|try answered" ~/.claude-squad/whatsapp/live.log`. "on an old connection" followed by "second try answered" confirms the guess.
+- **Guard:** `TestCloudflareSilentAsksAgainOnANewConnection`, `TestCloudflareSlowFirstAnswerIsKept`.
