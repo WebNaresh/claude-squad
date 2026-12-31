@@ -70,6 +70,7 @@ func (r *Runner) codeCheck(d Draft, key string, sentAt time.Time) {
 	took := time.Since(start).Round(time.Second)
 	if err != nil {
 		feed("   %s → code check failed after %s: %s (answer it yourself)", d.Chat, took, clip(err.Error(), 80))
+		r.alertWaiting(d, " is waiting for your answer")
 		return
 	}
 	if deletedReply(d.ID) {
@@ -87,7 +88,9 @@ func (r *Runner) codeCheck(d Draft, key string, sentAt time.Time) {
 	if !sure || reply == "" {
 		_ = UpdateDraft(nd.ID, func(x *Draft) {
 			x.State, x.Kind, x.Reply, x.Note = "ready", "DRAFT", reply, "code check not sure: check it before sending"
+			x.Waiting = time.Now()
 		})
+		r.alertWaiting(d, " is waiting for your answer")
 		feed("   %s → code check done in %s: not sure, draft for you", d.Chat, took)
 		appendContactLog(key, fmt.Sprintf("code check of %q: not sure, left a draft", clip(d.Message, 80)))
 		return
