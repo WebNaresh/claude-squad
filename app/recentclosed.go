@@ -354,9 +354,12 @@ func (m *home) reopenClosed(e closedEntry) tea.Cmd {
 	program := m.program
 	logEvent("reopening %s (%s)", e.Name, e.SessionID)
 	return func() tea.Msg {
-		name, _, err := session.ResumeSession(e.Project, program, e.SessionID, e.Issue)
+		name, wasOpen, err := session.ResumeSession(e.Project, program, e.SessionID, e.Issue)
 		if err != nil {
 			return err
+		}
+		if wasOpen {
+			logEvent("%s is already open as %s: selected that tile", e.Name, name)
 		}
 		list, _, _ := session.ListExternalSessions()
 		return sessionStartedMsg{name: name, sessions: list}
