@@ -325,6 +325,8 @@ type Runner struct {
 	// Projects: the folders a chat may be linked to by its saved name
 	// (autoreply.go); nil turns name-linking off.
 	Projects func() []string
+	// Alert shows the developer a notification (nil: none).
+	Alert func(text string)
 
 	connectedAt time.Time // messages older than this are history, never answered
 
@@ -472,6 +474,7 @@ func (r *Runner) step() {
 			r.limitAt = time.Now()
 			go r.retryLimitFailed(time.Now())
 			go r.pauseNudges(time.Now())    // "?" after a pause mid-chat (pausenudge.go)
+			go r.remindWaiting(time.Now())  // a held reply you haven't answered (holdonce.go)
 			go r.morningAnswers(time.Now()) // night messages, answered from 10:00
 			go r.whenLiveTick(time.Now())   // "message them once it is live" (whenlive.go)
 		}
