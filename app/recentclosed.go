@@ -354,7 +354,7 @@ func (m *home) reopenClosed(e closedEntry) tea.Cmd {
 	program := m.program
 	logEvent("reopening %s (%s)", e.Name, e.SessionID)
 	return func() tea.Msg {
-		name, err := session.ResumeSession(e.Project, program, e.SessionID, e.Issue)
+		name, _, err := session.ResumeSession(e.Project, program, e.SessionID, e.Issue)
 		if err != nil {
 			return err
 		}
