@@ -372,11 +372,16 @@ func (r *Runner) deliverReplies(chat, tile string) {
 		// reply (user, 2026-12-15 21:15: Mosam ji answered the questions
 		// cc_abhyaiska_3 asked, the tile was closed, and the answer became
 		// a draft nobody knew which session it belonged to).
-		if name, rerr := reopenFor(chat, tile); rerr == nil {
+		if name, wasOpen, rerr := reopenFor(chat, tile); rerr == nil {
 			moveWatch(chat, tile, name)
 			if err = typeInto(name, note); err == nil {
-				feed("   %s → the session that asked (%s) was closed: reopened it as %s and gave it the reply", w.Name, tile, name)
-				r.Log("whatsapp: reply tile %s was closed, reopened as %s", tile, name)
+				if wasOpen {
+					feed("   %s → the session that asked (%s) is open as %s now: gave it the reply there", w.Name, tile, name)
+					r.Log("whatsapp: reply tile %s is gone, its conversation is already open as %s", tile, name)
+				} else {
+					feed("   %s → the session that asked (%s) was closed: reopened it as %s and gave it the reply", w.Name, tile, name)
+					r.Log("whatsapp: reply tile %s was closed, reopened as %s", tile, name)
+				}
 				tile = name
 			}
 		} else {
@@ -445,16 +450,17 @@ func draftProject(chat string) (string, bool) {
 }
 
 // ReopenTile reopens a closed Claude conversation in a new tile and returns
-// its tmux name (set by the cs screen: session.ResumeSession).
-var ReopenTile func(dir, sessionID, oldTile string) (string, error)
+// its tmux name (set by the cs screen: session.ResumeSession). wasOpen: the
+// conversation already ran in another tile, which is returned instead.
+var ReopenTile func(dir, sessionID, oldTile string) (name string, wasOpen bool, err error)
 
 // reopenWait: how long a reopened Claude gets to show its input box.
 var reopenWait = 40 * time.Second
 
 // reopenFor reopens the conversation that last wrote to chat from tile.
-func reopenFor(chat, tile string) (string, error) {
+func reopenFor(chat, tile string) (name string, wasOpen bool, err error) {
 	if ReopenTile == nil {
-		return "", fmt.Errorf("cs screen not running")
+		return "", false, fmt.Errorf("cs screen not running")
 	}
 	log := SentLog(chat)
 	for i := len(log) - 1; i >= 0; i-- {
@@ -463,16 +469,16 @@ func reopenFor(chat, tile string) (string, error) {
 			continue
 		}
 		if fi, err := os.Stat(e.Dir); err != nil || !fi.IsDir() {
-			return "", fmt.Errorf("its folder is gone")
+			return "", false, fmt.Errorf("its folder is gone")
 		}
-		name, err := ReopenTile(e.Dir, e.Session, tile)
+		name, wasOpen, err := ReopenTile(e.Dir, e.Session, tile)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		waitReady(name, reopenWait)
-		return name, nil
+		return name, wasOpen, nil
 	}
-	return "", fmt.Errorf("no session id recorded for %s", tile)
+	return "", false, fmt.Errorf("no session id recorded for %s", tile)
 }
 
 // waitReady waits until Claude's input box shows in the tile.
