@@ -203,23 +203,26 @@ func RenderTile(t GridTile, focused bool, w, h int) string {
 	if t.Model != "" && !t.Ghost {
 		model, modelShort = modelTag(t.Model), modelTag(strings.TrimSuffix(t.Model, "[1m]"))
 	}
-	status := model + state
 	if t.Button != "" && !t.Ghost {
 		// The button stays whole: the state gives way first.
 		btn := TileButton(t.Button, t.ButtonGo) + " "
 		state, short = btn+state, btn
-		status = model + state
 	}
+	// The run time and the model both stay while they fit: the state shortens
+	// first, then the model loses its [1m], and only then does a narrow tile
+	// drop the time, then the model.
+	choices := []string{model + state, model + short, modelShort + short, short}
 	if t.Age != "" && !t.Ghost {
-		// The run time and the model both stay: the state shortens first, then
-		// the model loses its [1m]. Only when even that leaves no room for the
-		// name does a narrow tile drop the time.
 		age := gridStatusStyle.Render(" ⏱ "+t.Age) + " "
-		for _, s := range []string{model + state, model + short, modelShort + short} {
-			if lipgloss.Width(age+s) <= w-16 {
-				status = age + s
-				break
-			}
+		choices = append([]string{age + model + state, age + model + short, age + modelShort + short}, choices...)
+	}
+	// Whatever a tag says, the border must not outgrow the tile (it would
+	// push every tile beside it sideways), so the last resort is a cut.
+	status := ansi.Truncate(short, max(0, w-4), "")
+	for _, s := range choices {
+		if lipgloss.Width(s) <= w-16 {
+			status = s
+			break
 		}
 	}
 	if tagged := selectedTag() + " " + status; focused && !t.Ghost && lipgloss.Width(tagged) <= w-16 {
@@ -345,9 +348,13 @@ func stageTag(stage string, short bool) string {
 	return lipgloss.NewStyle().Bold(true).Foreground(fg).Background(bg).Padding(0, 1).Render(text)
 }
 
+// DupStage marks a tile whose conversation is open in another tile too.
+const DupStage = "⚠ same conversation open in 2 tiles · close one"
+
 // stageShort: the /stage steps in fewer cells, for a tile with no room for
 // the full words next to the run time and the model.
 var stageShort = map[string]string{
+	DupStage:             "⚠ open twice",
 	"⋯ staging":          "⋯ stage",
 	"✓ staged":           "✓ stage",
 	"⇡ posting proof":    "⇡ proof",
