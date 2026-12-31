@@ -94,7 +94,7 @@ func RunIssuesDaemon() error {
 		}
 		return session.ResumeSession(dir, session.RealClaude(), id, issue)
 	}
-	go (&whatsapp.Runner{Log: logEvent, Claude: session.RealClaude(),
+	go (&whatsapp.Runner{Log: logEvent, Claude: session.RealClaude(), Alert: alertUser,
 		Projects: func() []string { return config.LoadConfig().OpenProjects }}).Run(ownerStop)
 	nextScan := time.Time{}
 
@@ -407,9 +407,17 @@ const prSettle = 2 * time.Minute
 // prAsked: when gai's "which PR" was last left for the user, per project.
 var prAsked = map[string]time.Time{}
 
+// alertCmd passes text as an argument, never inside the script: Go's %q
+// writes a Marathi or emoji joiner as \u200d, which AppleScript refuses, so
+// the notification never showed.
+func alertCmd(text string) *exec.Cmd {
+	return exec.Command("osascript", "-e", "on run argv", "-e",
+		"display notification (item 1 of argv) with title \"claude-squad\"", "-e", "end run", "--", text)
+}
+
 // alertUser shows a macOS notification; best effort, the tile still waits.
 var alertUser = func(text string) {
-	_ = exec.Command("osascript", "-e", fmt.Sprintf("display notification %q with title \"claude-squad\"", text)).Run()
+	_ = alertCmd(text).Run()
 }
 
 func gaiFailedRecently(project string, n int) bool {
