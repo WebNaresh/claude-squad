@@ -82,6 +82,10 @@ type Draft struct {
 	Wrote string `json:"wrote,omitempty"`
 	// Fixed: when you deleted or edited it on WhatsApp (corrections.go).
 	Fixed time.Time `json:"fixed,omitzero"`
+	// Waiting: when you were told this customer waits for your answer;
+	// Reminded: told once more (holdonce.go).
+	Waiting  time.Time `json:"waiting,omitzero"`
+	Reminded bool      `json:"reminded,omitempty"`
 	// wait: how long the chat must stay quiet before Claude reads it
 	// (groupGrace for a client's untagged group message; else autoQuiet).
 	wait time.Duration
@@ -969,7 +973,7 @@ func writeReply(claude string, d Draft) (string, error) {
 		"A greeting alone (hi, hello, sir, namaskar) that nobody answered yet is ANSWER: a short \"haan sir, bola\" in their language, so they go on to ask.\n" +
 		"A vague message (\"I want to know more\", \"help\", \"ek problem ahe\") is ANSWER too: reply only with one short question asking what exactly they need. " +
 		"A reply that states no fact (it only asks back, greets or says you'll check) is always ANSWER; DRAFT is for replies that would state something you are not sure of, or touch money, a complaint or their own data.\n" +
-		guideRule + callRule + capabilityRule + statusRules +
+		guideRule + callRule + capabilityRule + statusRules + willCheckRule +
 		"Then a line \"REPLY: <the reply>\" (for WORK: a short holding reply that it will be done and you'll tell them, no date).\n" +
 		"For WORK also: \"TITLE: <GitHub issue title in English, under 70 characters>\", \"SUMMARY: <2-4 lines in English: what they want and on which screen>\".\n"
 
