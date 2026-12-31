@@ -244,7 +244,7 @@ func captureTile(j gridJob, w, h int) ui.GridTile {
 	t := ui.GridTile{Title: e.Title(), NeedsYou: e.NeedsYou(), Status: e.Status, Stage: session.StagePhase(e.SessionID),
 		Model: session.AgentModel(e.SessionID, e.Pid), Age: runAge(session.SessionStartedAt(e.SessionID, e.Pid))}
 	if j.dup {
-		t.Stage = "⚠ same conversation open in 2 tiles · close one"
+		t.Stage = ui.DupStage
 	}
 	if e.Label == whatsAppLiveLabel {
 		t.Button, t.ButtonGo = liveButton()
