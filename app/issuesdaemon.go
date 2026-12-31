@@ -87,7 +87,7 @@ func RunIssuesDaemon() error {
 	go watchOwnerDialogs(ownerStop)
 	// WhatsApp linked device (Ctrl+Space B): this process owns the one
 	// connection, so it keeps working with the TUI closed.
-	whatsapp.ReopenTile = func(dir, id, oldTile string) (string, error) {
+	whatsapp.ReopenTile = func(dir, id, oldTile string) (string, bool, error) {
 		issue := 0 // an issue tile (cc_<folder>_i<N>) comes back under its issue name
 		if i := strings.LastIndex(oldTile, "_i"); i > 0 {
 			issue, _ = strconv.Atoi(oldTile[i+2:])
