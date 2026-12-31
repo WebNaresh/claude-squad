@@ -172,14 +172,21 @@ func (m *home) noteLiveTiles(sessions []*session.ExternalSession) tea.Cmd {
 				logEvent("lost tiles: %s not reopened, %s is gone", t.Name, t.Project)
 				continue
 			}
-			name, _, err := session.ResumeSession(t.Project, program, t.SessionID, t.Issue)
+			name, wasOpen, err := session.ResumeSession(t.Project, program, t.SessionID, t.Issue)
 			if err != nil {
 				failed = append(failed, t.Name)
 				logEvent("lost tiles: %s not reopened: %v", t.Name, err)
 				continue
 			}
+			if wasOpen { // a WhatsApp reply brought it back first
+				logEvent("lost tiles: %s is already open as %s (%s)", t.Name, name, t.SessionID)
+				continue
+			}
 			reopened++
 			logEvent("lost tiles: reopened %s as %s (%s)", t.Name, name, t.SessionID)
+		}
+		if reopened == 0 && len(failed) == 0 {
+			return nil
 		}
 		msg := fmt.Sprintf("Reopened %d tile(s) closed by a restart", reopened)
 		if len(failed) > 0 {
