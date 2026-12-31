@@ -31,7 +31,10 @@ func TestReplyReopensClosedTile(t *testing.T) {
 		return nil
 	}
 	var gotID, gotDir string
-	ReopenTile = func(d, id, old string) (string, error) { gotDir, gotID = d, id; return "cc_abhyaiska_4", nil }
+	ReopenTile = func(d, id, old string) (string, bool, error) {
+		gotDir, gotID = d, id
+		return "cc_abhyaiska_4", false, nil
+	}
 	waitReady = func(string, time.Duration) {}
 	t.Cleanup(func() { typeInto, ReopenTile, waitReady = oldType, oldReopen, oldWait })
 	(&Runner{Log: func(string, ...any) {}}).deliverReplies(chat, "cc_abhyaiska_3")
@@ -99,7 +102,7 @@ func TestReplyToUserKeepsTileClosed(t *testing.T) {
 				typed = append(typed, tile)
 				return nil
 			}
-			ReopenTile = func(_, id, _ string) (string, error) { opened = append(opened, id); return "cc_new", nil }
+			ReopenTile = func(_, id, _ string) (string, bool, error) { opened = append(opened, id); return "cc_new", false, nil }
 			waitReady = func(string, time.Duration) {}
 			r := &Runner{Log: func(string, ...any) {}}
 			r.deliverReplies(c.chat, "cc_ps_i3995")
@@ -133,7 +136,7 @@ func TestReplyToUserInLinkedChatDrafts(t *testing.T) {
 			oldType, oldReopen, oldRetry := typeInto, ReopenTile, claudeRetry
 			t.Cleanup(func() { typeInto, ReopenTile, claudeRetry = oldType, oldReopen, oldRetry })
 			typeInto = func(string, string) error { return fmt.Errorf("no tile") }
-			ReopenTile = func(string, string, string) (string, error) { t.Error("reopened"); return "", nil }
+			ReopenTile = func(string, string, string) (string, bool, error) { t.Error("reopened"); return "", false, nil }
 			claudeRetry = nil
 			(&Runner{Log: func(string, ...any) {}, Claude: "/nonexistent-claude"}).deliverReplies(chat, "cc_old")
 			drafts := ReadDrafts()
@@ -269,5 +272,39 @@ func TestLaterSurvivesQuiet(t *testing.T) {
 	settleCampaign()
 	if l := readCamp().Leads[key]; !l.LaterAt.IsZero() || l.NextAt.Year() != 2026 {
 		t.Errorf("a new message must clear the later date: %+v", l)
+	}
+}
+
+// The log says what happened: a conversation already open in another tile
+// (#4237, 2026-12-30) was not "reopened".
+func TestReplyToOpenConversationSaysSo(t *testing.T) {
+	const chat = "919173276527@s.whatsapp.net"
+	for wasOpen, want := range map[bool]string{true: "already open as cc_web", false: "reopened as cc_web"} {
+		t.Setenv("CLAUDE_SQUAD_HOME", t.TempDir())
+		_ = os.MkdirAll(Dir(), 0o700)
+		dir := t.TempDir()
+		logSent(SentEntry{At: time.Now().Add(-3 * time.Hour), Chat: chat, Kind: "message", Tile: "cc_ps_3", Session: "sess-1", Dir: dir})
+		updateWatches(func(m map[string]Watch) {
+			m[wkey(chat, "cc_ps_3")] = Watch{Chat: chat, Tile: "cc_ps_3", Dir: dir, Sent: time.Now().Add(-2 * time.Hour)}
+		})
+		storeMessages(chat, Record{ID: "ABC123DEF", At: time.Now(), From: "Pradip", Text: "video sent", For: "cc_ps_3"})
+		oldType, oldReopen, oldWait := typeInto, ReopenTile, waitReady
+		typeInto = func(tile, _ string) error {
+			if tile != "cc_web" {
+				return fmt.Errorf("no tile")
+			}
+			return nil
+		}
+		ReopenTile = func(string, string, string) (string, bool, error) { return "cc_web", wasOpen, nil }
+		waitReady = func(string, time.Duration) {}
+		var lines []string
+		(&Runner{Log: func(f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) }}).deliverReplies(chat, "cc_ps_3")
+		typeInto, ReopenTile, waitReady = oldType, oldReopen, oldWait
+		if got := strings.Join(lines, "\n"); !strings.Contains(got, want) {
+			t.Errorf("wasOpen=%v: log %q lacks %q", wasOpen, got, want)
+		}
+		if live, _ := os.ReadFile(filepath.Join(Dir(), "live.log")); strings.Contains(string(live), "was closed: reopened") == wasOpen {
+			t.Errorf("wasOpen=%v: live feed says %q", wasOpen, live)
+		}
 	}
 }
