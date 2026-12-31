@@ -172,7 +172,7 @@ func (m *home) noteLiveTiles(sessions []*session.ExternalSession) tea.Cmd {
 				logEvent("lost tiles: %s not reopened, %s is gone", t.Name, t.Project)
 				continue
 			}
-			name, err := session.ResumeSession(t.Project, program, t.SessionID, t.Issue)
+			name, _, err := session.ResumeSession(t.Project, program, t.SessionID, t.Issue)
 			if err != nil {
 				failed = append(failed, t.Name)
 				logEvent("lost tiles: %s not reopened: %v", t.Name, err)
