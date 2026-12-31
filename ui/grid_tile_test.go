@@ -131,3 +131,33 @@ func TestPinLineEndLeavesASCIIAlone(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+// The top border holds the name, run time, model, stage and button. Whatever
+// they say, it stays as wide as the tile: a long stage ("same conversation
+// open in 2 tiles") once made it wider and drew the tiles over each other.
+func TestRenderTileWidthWithTags(t *testing.T) {
+	for _, stage := range []string{"", DupStage, "✓ done", "? guide update", strings.Repeat("some new long stage ", 5)} {
+		for _, button := range []string{"", "■ stop auto-reply"} {
+			for _, focused := range []bool{false, true} {
+				for w := 12; w <= 120; w++ {
+					tile := GridTile{Title: "🟢 check-emails-also-reply-#4237", Status: "idle", Stage: stage, Model: "opus[1m]",
+						Age: "1h 50m", Accent: "#98c379", Button: button, Content: "x"}
+					for i, l := range strings.Split(RenderTile(tile, focused, w, 5), "\n") {
+						if got := lipgloss.Width(l); got != w+4 {
+							t.Fatalf("stage %q button %q focused=%v w=%d: line %d is %d wide, want %d", stage, button, focused, w, i, got, w+4)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// Two tiles of one conversation still say which one they are.
+func TestDupTileKeepsItsName(t *testing.T) {
+	tile := GridTile{Title: "🟢 check-emails-also-reply-#4237", Stage: DupStage, Model: "opus", Age: "2h 20m", Accent: "#98c379"}
+	top := ansi.Strip(strings.SplitN(RenderTile(tile, false, 42, 5), "\n", 2)[0])
+	if !strings.Contains(top, "#4237") || !strings.Contains(top, "open twice") {
+		t.Errorf("top border %q lacks the issue number or the warning", top)
+	}
+}
