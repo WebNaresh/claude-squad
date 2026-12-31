@@ -13,11 +13,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -155,12 +157,87 @@ func cloudflareChat(ctx context.Context, prompt string, maxTokens int) (cloudfla
 	if readCloudflareUse(l.Account).UsedUp {
 		return cloudflareReply{}, errCloudflareUsedUp
 	}
-	r, err := cloudflareAsk(ctx, l, cloudflareModel(), prompt, maxTokens)
+	r, err := cloudflareAskTwice(ctx, l, cloudflareModel(), prompt, maxTokens)
 	noteCloudflareUse(l.Account, r, err)
 	return r, err
 }
 
-func cloudflareAsk(ctx context.Context, l cloudflareLogin, model, prompt string, maxTokens int) (cloudflareReply, error) {
+// cloudflareSilent: with no answer after this long, ask again on a new
+// connection. A normal answer takes about 1s.
+var cloudflareSilent = 6 * time.Second
+
+// cloudflareTransport is separate from http.DefaultTransport so that its
+// connections can be left behind without touching anyone else's.
+var cloudflareTransport = func() *http.Transport {
+	return http.DefaultTransport.(*http.Transport).Clone()
+}
+
+var cloudflareHTTP atomic.Pointer[http.Client]
+
+func cloudflareClient() *http.Client {
+	if c := cloudflareHTTP.Load(); c != nil {
+		return c
+	}
+	cloudflareHTTP.CompareAndSwap(nil, &http.Client{Transport: cloudflareTransport()})
+	return cloudflareHTTP.Load()
+}
+
+// cloudflareAskTwice asks once more on a new connection when the first try is
+// silent: on 2026-12-29 two calls timed out on good Wi-Fi while Sonnet, a
+// separate program, answered in 7-10s. The first try keeps running, since a
+// long answer can take over 6s; the first good answer wins. The caller's ctx
+// limits both.
+func cloudflareAskTwice(ctx context.Context, l cloudflareLogin, model, prompt string, maxTokens int) (cloudflareReply, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel() // stops the slower try
+	type result struct {
+		r     cloudflareReply
+		err   error
+		retry bool
+	}
+	done := make(chan result, 2)
+	var reused atomic.Bool // was the first try sent on an old connection?
+	first := cloudflareClient()
+	ask := func(ctx context.Context, c *http.Client, retry bool) {
+		r, err := cloudflareAsk(ctx, c, l, model, prompt, maxTokens)
+		done <- result{r, err, retry}
+	}
+	go ask(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(i httptrace.GotConnInfo) { reused.Store(i.Reused) },
+	}), first, false)
+
+	silent := time.NewTimer(cloudflareSilent)
+	defer silent.Stop()
+	running, retried := 1, false
+	for {
+		select {
+		case <-silent.C:
+			conn := "a new connection"
+			if reused.Load() {
+				conn = "an old connection"
+			}
+			feed("   Cloudflare silent for %s on %s, asking again on a new one", cloudflareSilent, conn)
+			// Later calls leave the old connection too.
+			cloudflareHTTP.CompareAndSwap(first, &http.Client{Transport: cloudflareTransport()})
+			running, retried = running+1, true
+			go ask(ctx, cloudflareClient(), true)
+		case x := <-done:
+			running--
+			if x.err == nil && retried {
+				which := "first"
+				if x.retry {
+					which = "second"
+				}
+				feed("   Cloudflare's %s try answered", which)
+			}
+			if x.err == nil || running == 0 || errors.Is(x.err, errCloudflareUsedUp) {
+				return x.r, x.err
+			}
+		}
+	}
+}
+
+func cloudflareAsk(ctx context.Context, c *http.Client, l cloudflareLogin, model, prompt string, maxTokens int) (cloudflareReply, error) {
 	ask := map[string]any{
 		"model":       model,
 		"messages":    []map[string]string{{"role": "user", "content": prompt}},
@@ -183,7 +260,7 @@ func cloudflareAsk(ctx context.Context, l cloudflareLogin, model, prompt string,
 	}
 	req.Header.Set("Authorization", "Bearer "+l.Token)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := c.Do(req)
 	if err != nil {
 		return cloudflareReply{}, fmt.Errorf("cloudflare: %v", err)
 	}
@@ -241,7 +318,7 @@ func SaveCloudflare(ctx context.Context, account, token string) error {
 	if err := os.MkdirAll(Dir(), 0o700); err != nil {
 		return err
 	}
-	_, err := cloudflareAsk(ctx, l, cloudflareModel(), "Reply with the word OK.", 200)
+	_, err := cloudflareAskTwice(ctx, l, cloudflareModel(), "Reply with the word OK.", 200)
 	switch {
 	case err == nil, errors.Is(err, errCloudflareUsedUp), strings.HasSuffix(fmt.Sprint(err), "empty answer"):
 		// the login works
