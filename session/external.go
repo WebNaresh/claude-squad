@@ -968,11 +968,56 @@ func formatTurn(role, text string) []string {
 	return out
 }
 
+// resumed remembers the tiles ResumeSession just opened: a new Claude takes a
+// while to show up in `claude agents` (cached for 10s).
+var (
+	resumeMu sync.Mutex
+	resumed  = map[string]resumedTile{} // by session ID
+)
+
+type resumedTile struct {
+	name, panePid string
+	at            time.Time
+}
+
+const resumedFor = 30 * time.Second
+
+// openTile returns the tmux session that already runs this conversation, or
+// "". The pane's pid tells a tile resumed a moment ago from a new one that
+// took its name since.
+func openTile(sessionID string) string {
+	if r, ok := resumed[sessionID]; ok && time.Since(r.at) < resumedFor {
+		out, err := exec.Command("tmux", "display-message", "-p", "-t", "="+r.name+":", "#{pane_pid}").Output()
+		if err == nil && strings.TrimSpace(string(out)) == r.panePid {
+			return r.name
+		}
+	}
+	list, _, _ := ListExternalSessions()
+	return tileOf(list, sessionID)
+}
+
+// tileOf finds the tmux tile that runs a conversation in a session list.
+func tileOf(list []*ExternalSession, sessionID string) string {
+	for _, e := range list {
+		if sessionID != "" && e.Kind == KindTmux && e.SessionID == sessionID {
+			return e.Name
+		}
+	}
+	return ""
+}
+
 // ResumeSession reopens a closed Claude conversation in a new tmux session in
 // dir: `<program> --resume <sessionID>`. An issue session gets its issue name
 // back (cc_<folder>_i<N>) when it is free, so it counts as that issue again.
-func ResumeSession(dir, program, sessionID string, issue int) (string, error) {
-	name := ""
+// A conversation that is already open keeps its tile, whose name is returned
+// with wasOpen true: two Claudes on one conversation answer without knowing of
+// each other.
+func ResumeSession(dir, program, sessionID string, issue int) (name string, wasOpen bool, err error) {
+	resumeMu.Lock()
+	defer resumeMu.Unlock()
+	if open := openTile(sessionID); open != "" {
+		return open, true, nil
+	}
 	if issue > 0 {
 		if n := IssueSessionName(dir, issue); exec.Command("tmux", "has-session", "-t", "="+n).Run() != nil {
 			name = n
@@ -985,12 +1030,14 @@ func ResumeSession(dir, program, sessionID string, issue int) (string, error) {
 			name = fmt.Sprintf("%s_%d", base, n)
 		}
 	}
-	if out, err := exec.Command("tmux", "new-session", "-d", "-s", name, "-c", dir, "-x", "200", "-y", "50",
-		program+" --resume "+sessionID).CombinedOutput(); err != nil {
-		return "", fmt.Errorf("could not reopen it: %s", strings.TrimSpace(string(out)))
+	out, err := exec.Command("tmux", "new-session", "-d", "-P", "-F", "#{pane_pid}", "-s", name, "-c", dir, "-x", "200", "-y", "50",
+		program+" --resume "+sessionID).CombinedOutput()
+	if err != nil {
+		return "", false, fmt.Errorf("could not reopen it: %s", strings.TrimSpace(string(out)))
 	}
+	resumed[sessionID] = resumedTile{name: name, panePid: strings.TrimSpace(string(out)), at: time.Now()}
 	_ = exec.Command("tmux", "set-option", "-t", name, "window-size", "latest").Run()
-	return name, nil
+	return name, false, nil
 }
 
 // KillSession ends a tmux session and makes sure the program in it stops
