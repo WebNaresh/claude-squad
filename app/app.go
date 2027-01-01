@@ -167,6 +167,10 @@ type home struct {
 	// repoRoots caches the git root of each external session's folder;
 	// sessionRoots are the projects that currently have a running session
 	repoRoots map[string]string
+	// menuBarRows is the waiting list last saved for the menu bar item, and
+	// menuBarSaved the file's text (menubar.go).
+	menuBarRows  []waitingRow
+	menuBarSaved string
 	// tmuxServer is the tmux server live-tiles.json was last saved for
 	// (app/rebootrestore.go).
 	tmuxServer   string
@@ -850,6 +854,7 @@ func (m *home) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			tickUpdateMetadataCmd(m.snapshotActiveInstances(), m.list.GetSelectedInstance(), m.refreshInterval()),
 			m.restartIfReady(),
 			m.noteLiveTiles(m.list.ExternalSessions()),
+			m.syncMenuBar(),
 		)
 	case sessionMovedMsg:
 		m.setExternalSessions(msg.sessions)
