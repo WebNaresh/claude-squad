@@ -33,8 +33,11 @@ var (
 	// installIssuesFlag registers it to start at login.
 	issuesDaemonFlag  bool
 	installIssuesFlag bool
-	binName           string
-	rootCmd           = &cobra.Command{
+	// installMenuBarFlag builds the Mac menu bar item and starts it at login.
+	installMenuBarFlag   bool
+	uninstallMenuBarFlag bool
+	binName              string
+	rootCmd              = &cobra.Command{
 		Use:   "claude-squad",
 		Short: "Claude Squad - Manage multiple AI agents like Claude Code, Aider, Codex, and Amp.",
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -47,6 +50,12 @@ var (
 			}
 			if installIssuesFlag {
 				return app.InstallIssuesDaemon()
+			}
+			if installMenuBarFlag {
+				return app.InstallMenuBar()
+			}
+			if uninstallMenuBarFlag {
+				return app.UninstallMenuBar()
 			}
 			if daemonFlag {
 				cfg := config.LoadConfig()
@@ -315,6 +324,8 @@ func init() {
 	// Hide the daemonFlag as it's only for internal use
 	rootCmd.Flags().BoolVar(&issuesDaemonFlag, "issues-daemon", false, "Run the background issue runner (started at login)")
 	rootCmd.Flags().BoolVar(&installIssuesFlag, "install-issues-daemon", false, "Start the background issue runner at every login")
+	rootCmd.Flags().BoolVar(&installMenuBarFlag, "install-menubar", false, "Show sessions waiting for you in the Mac menu bar, now and at every login")
+	rootCmd.Flags().BoolVar(&uninstallMenuBarFlag, "uninstall-menubar", false, "Remove the Mac menu bar item")
 	err := rootCmd.Flags().MarkHidden("daemon")
 	if err != nil {
 		panic(err)
