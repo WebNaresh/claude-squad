@@ -3,11 +3,8 @@ package app
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"time"
 )
 
 // The LaunchAgent that keeps `cs --issues-daemon` running while the user is
@@ -56,15 +53,8 @@ func InstallIssuesDaemon() error {
 	if err := os.WriteFile(plist, []byte(body), 0o644); err != nil {
 		return err
 	}
-	domain := "gui/" + strconv.Itoa(os.Getuid())
-	_ = exec.Command("launchctl", "bootout", domain+"/"+issuesAgentLabel).Run() // reload if present
-	// bootout returns before launchd has removed the job; a bootstrap then
-	// hangs or fails. Wait (up to 15s) until it is gone.
-	for i := 0; i < 30 && exec.Command("launchctl", "print", domain+"/"+issuesAgentLabel).Run() == nil; i++ {
-		time.Sleep(500 * time.Millisecond)
-	}
-	if out, err := exec.Command("launchctl", "bootstrap", domain, plist).CombinedOutput(); err != nil {
-		return fmt.Errorf("launchctl bootstrap: %s", strings.TrimSpace(string(out)))
+	if err := reloadAgent(issuesAgentLabel, plist); err != nil {
+		return err
 	}
 	fmt.Printf("Background issue runner installed: %s\nIt runs now and at every login. Log: grep daemon: %s\n", plist, filepath.Join(logDir, "activity.log"))
 	return nil

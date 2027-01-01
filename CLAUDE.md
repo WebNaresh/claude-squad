@@ -20,6 +20,7 @@ Personal fork of `smtg-ai/claude-squad`: a Go + tmux terminal UI that runs many 
 - `session/whatsapp/calendar.go` — replies never promise a call; a CALL (last option) books a task for the developer (Google Calendar or a WhatsApp add-link). Setup: `docs/google-calendar-connect.md`.
 - `session/siblings.go`, `app/siblings.go` — copies of one repo opened as two projects ("practice-stack copy"): each its own branch/PR, no shared issues, Claude stays in its folder. Why: `docs/issue-log.md` ("A copied project").
 - `remote/`, `remotecmd.go` — `cs remote <host>`: use this cs from another Mac over ssh/Tailscale (image paste, copy, open, reconnect). Copy and open must go through `remote.CopyText` / `remote.Open…`, never `pbcopy`/`open` directly. Setup and design: `docs/remote-access.md`.
+- `app/menubar.go`, `menubar/main.swift` — Mac menu bar item showing sessions that wait for you (`cs --install-menubar`). Why: `docs/fork-requirements.md` §6.
 - `ui/projecttabs.go` — project tab row. `session/external.go` — Claude sessions started outside cs (launcher: `scripts/claude-tmux`, symlinked as `~/.claude-squad/bin/claude`).
 
 ## Build / test
