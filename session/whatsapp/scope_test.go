@@ -115,3 +115,24 @@ func TestStrangerAskingIsLinked(t *testing.T) {
 		t.Error("the stranger is linked but not answered")
 	}
 }
+
+// A customer's ready-made help message is answered, but never makes them a
+// campaign lead (sales messages to someone who already uses the product).
+func TestHelpMessageIsAnsweredNotCampaigned(t *testing.T) {
+	t.Setenv("CLAUDE_SQUAD_HOME", t.TempDir())
+	os.MkdirAll(Dir(), 0o700)
+	p := filepath.Join(t.TempDir(), "library")
+	os.MkdirAll(filepath.Dir(filepath.Join(p, SupportDoc)), 0o755)
+	os.WriteFile(filepath.Join(p, SupportDoc), []byte("enquiry: demo of library\nhelp: help with my library\n"), 0o644)
+	_ = SetAutoMode("on")
+	r := &Runner{Log: func(string, ...any) {}, Projects: func() []string { return []string{p} }}
+	jid := types.NewJID("9190011", types.DefaultUserServer)
+	storeMessages(jid.String(), Record{ID: "1", From: "New", Text: "I need help with My Library", At: time.Now()})
+	if n := enrolEnquiries([]string{p}); n != 0 {
+		t.Errorf("a help message became %d campaign leads", n)
+	}
+	info := types.MessageInfo{MessageSource: types.MessageSource{Chat: jid, Sender: jid}, PushName: "New"}
+	if _, ok := r.enquiryLink(info, jid.String(), "I need help with My Library"); !ok {
+		t.Error("a help message from an unsaved number is not answered")
+	}
+}
