@@ -1136,3 +1136,12 @@ Entry format: what the user saw → cause → fix → guard (test or log line) �
 - **Self-roast, same day:** in a group each person counts on their own; a code check's answer ends the count, and a held repeat still starts one; a first "baghto sir" that starts no code check notifies the developer; held while the developer was typing there gets the 15 min reminder; the notification text is passed as an argument (`alertCmd`), because a Marathi joiner inside the script made macOS refuse it.
 - **Money never goes to a code check** (`codeCanTell`): the code can't show a payment, so the developer is notified instead; also when a code check ends unsure or fails.
 - **Guard:** `TestWillCheckOnce` (that day's timeline), `TestWillCheckHeldInDecide`, `TestWillCheckLine`, `TestWillCheckNotARepeat`, `TestHeldIsNeverForgotten`, `TestCodeCanTell`, `TestAlertTextIsAnArgument`.
+
+## A new lead asking for a demo got no reply from cs (2027-01-02 12:50)
+
+- **Seen:** an unsaved number wrote "Hi, I want a demo of Abhyasika study room management software. Please contact me with more details."; cs stayed silent and the developer answered by hand 8 minutes later. User: "why don't reply to this?"
+- **Cause:** an unsaved number is answered only when its message has one of the playbook's `enquiry:` phrases (`enquiryLink`). Abhyasika's line had "know more about…" and "abhyasika software", not the demo wording. The same demo text had come on 30 Jul and 28 Nov 2026. Nothing was logged, so the silence was invisible.
+- **Fix:** abhyaiska `docs/whatsapp-support.md` `enquiry:` line also has "demo of abhyasika", "demo of my abhyasika", "demo of your library", "study room management software". Left out on purpose: "library management software", which also matched a machine seller and forwarded adverts in the saved chats.
+- **Next time:** a new ready-made WhatsApp text (website, advert, listing) needs its words in that line. The campaign reads the line too: with the campaign fully `on`, older chats that match are messaged; on `signups` they are not.
+- **Self-roast, same day:** the app's own "I need help with My Abhyasika" button text, the biometric set-up text and dashboard error reports were ignored from unsaved numbers too. They have their own playbook line, `help:` (`playbookHelp`): answered like an enquiry, never a campaign lead, because these people already use the product.
+- **Guard:** `TestHelpMessageIsAnsweredNotCampaigned`, `TestStrangerAskingIsLinked`.
