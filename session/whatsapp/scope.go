@@ -63,8 +63,21 @@ func inScope(key, project string) bool {
 	return false
 }
 
+// playbookHelp is the project's `help:` phrases: what a customer's own app
+// writes for them ("I need help with My Abhyasika"). Answered like an enquiry,
+// but never a campaign lead: they already use the product.
+func playbookHelp(project string) []string {
+	var out []string
+	for _, p := range playbookList(project, "help") {
+		if len(p) >= 8 {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // enquiryLink links a number nobody saved when its message has one of a
-// project's playbook "enquiry:" phrases, so it is answered (user, 2026-12-26:
+// project's playbook "enquiry:" or "help:" phrases, so it is answered (user, 2026-12-26:
 // "if someone asks about Abhyasika, then we will directly reply"). Before,
 // only linked chats and saved names were.
 func (r *Runner) enquiryLink(info types.MessageInfo, key, text string) (Link, bool) {
@@ -78,7 +91,8 @@ func (r *Runner) enquiryLink(info types.MessageInfo, key, text string) (Link, bo
 	}
 	project := ""
 	for _, p := range r.Projects() {
-		if enquiryAt([]Record{{Text: text, At: time.Now()}}, playbookEnquiry(p)).IsZero() {
+		phrases := append(playbookEnquiry(p), playbookHelp(p)...)
+		if enquiryAt([]Record{{Text: text, At: time.Now()}}, phrases).IsZero() {
 			continue
 		}
 		if project != "" {
